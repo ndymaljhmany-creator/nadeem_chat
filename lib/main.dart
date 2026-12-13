@@ -1,9 +1,13 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_storage/firebase_storage.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:video_player/video_player.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -15,17 +19,17 @@ void main() async {
     initError = e.toString();
   }
 
-  runApp(NadeemChatApp(initError: initError));
+  runApp(NadeemApp(initError: initError));
 }
 
-class NadeemChatApp extends StatelessWidget {
+class NadeemApp extends StatelessWidget {
   final String? initError;
-  const NadeemChatApp({super.key, this.initError});
+  const NadeemApp({super.key, this.initError});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'نديم شات',
+      title: 'نديم',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
@@ -38,7 +42,7 @@ class NadeemChatApp extends StatelessWidget {
         appBarTheme: const AppBarTheme(
           backgroundColor: Color(0xFF008080),
           foregroundColor: Colors.white,
-          centerTitle: true,
+          centerTitle: false,
         ),
       ),
       home: Directionality(
@@ -192,7 +196,8 @@ class _LoginScreenState extends State<LoginScreen> {
           'emailLower': email,
           'username': name,
           'usernameLower': nameLower,
-          'bio': 'مرحباً بك في نديم شات',
+          'avatarUrl': '',
+          'bio': 'مرحباً بك في نديم',
           'showOnlineStatus': true,
           'allowPrivateMessages': true,
           'soundEnabled': true,
@@ -243,15 +248,15 @@ class _LoginScreenState extends State<LoginScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   const Icon(
-                    Icons.chat_bubble_rounded,
+                    Icons.forum_rounded,
                     size: 64,
                     color: Color(0xFF008080),
                   ),
                   const SizedBox(height: 12),
                   const Text(
-                    'نديم شات',
+                    'نديم',
                     style: TextStyle(
-                      fontSize: 26,
+                      fontSize: 28,
                       fontWeight: FontWeight.bold,
                       color: Color(0xFF006666),
                     ),
@@ -341,6 +346,101 @@ class NotificationSoundHelper {
 
   static Future<void> playSendTick() async {
     await SystemSound.play(SystemSoundType.click);
+  }
+}
+
+class MediaUploadHelper {
+  static final ImagePicker _picker = ImagePicker();
+
+  static Future<XFile?> pickImage() async {
+    return _picker.pickImage(source: ImageSource.gallery, imageQuality: 80);
+  }
+
+  static Future<XFile?> pickVideo() async {
+    return _picker.pickVideo(source: ImageSource.gallery);
+  }
+
+  static Future<String> uploadFile({
+    required File file,
+    required String storagePath,
+  }) async {
+    final ref = FirebaseStorage.instance.ref().child(storagePath);
+    await ref.putFile(file);
+    return ref.getDownloadURL();
+  }
+}
+
+class VideoPostPlayer extends StatefulWidget {
+  final String url;
+  const VideoPostPlayer({super.key, required this.url});
+
+  @override
+  State<VideoPostPlayer> createState() => _VideoPostPlayerState();
+}
+
+class _VideoPostPlayerState extends State<VideoPostPlayer> {
+  late VideoPlayerController _controller;
+  bool _initialized = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = VideoPlayerController.networkUrl(Uri.parse(widget.url))
+      ..initialize().then((_) {
+        if (mounted) {
+          setState(() => _initialized = true);
+        }
+      });
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_initialized) {
+      return const SizedBox(
+        height: 200,
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    return GestureDetector(
+      onTap: () {
+        setState(() {
+          _controller.value.isPlaying
+              ? _controller.pause()
+              : _controller.play();
+        });
+      },
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          AspectRatio(
+            aspectRatio: _controller.value.aspectRatio == 0
+                ? 16 / 9
+                : _controller.value.aspectRatio,
+            child: VideoPlayer(_controller),
+          ),
+          if (!_controller.value.isPlaying)
+            Container(
+              decoration: const BoxDecoration(
+                color: Colors.black45,
+                shape: BoxShape.circle,
+              ),
+              padding: const EdgeInsets.all(10),
+              child: const Icon(
+                Icons.play_arrow,
+                color: Colors.white,
+                size: 36,
+              ),
+            ),
+        ],
+      ),
+    );
   }
 }
 
@@ -456,6 +556,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  void _openSettings({
+    required BuildContext context,
+    required String uid,
+    required String email,
+  }) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: SettingsScreen(uid: uid, email: email),
+        ),
+      ),
+    );
+  }
+
   void _openPrivateChat({
     required BuildContext context,
     required String currentUid,
@@ -547,7 +663,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         (targetData['username'] as String?)?.trim().isNotEmpty == true
             ? targetData['username'] as String
             : (targetData['email'] as String? ?? 'مستخدم');
-    final bio = targetData['bio'] as String? ?? 'عضو في نديم شات';
+    final avatarUrl = targetData['avatarUrl'] as String? ?? '';
+    final bio = targetData['bio'] as String? ?? 'عضو في نديم';
     final isBlocked =
         List<String>.from(myData['blockedUsers'] ?? []).contains(targetUid);
 
@@ -569,10 +686,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   CircleAvatar(
                     radius: 24,
                     backgroundColor: const Color(0xFF008080),
-                    child: Text(
-                      targetName.isNotEmpty ? targetName[0].toUpperCase() : 'ن',
-                      style: const TextStyle(color: Colors.white, fontSize: 18),
-                    ),
+                    backgroundImage:
+                        avatarUrl.isNotEmpty ? NetworkImage(avatarUrl) : null,
+                    child: avatarUrl.isEmpty
+                        ? Text(
+                            targetName.isNotEmpty
+                                ? targetName[0].toUpperCase()
+                                : 'ن',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 18,
+                            ),
+                          )
+                        : null,
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -648,97 +774,57 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _soundEnabled = myData['soundEnabled'] as bool? ?? true;
         _privateNotifEnabled = myData['privateNotifEnabled'] as bool? ?? true;
         final publicNotifEnabled = myData['publicNotifEnabled'] as bool? ?? true;
+        final myName = (myData['username'] as String?)?.trim().isNotEmpty == true
+            ? myData['username'] as String
+            : (currentUser.email ?? 'مستخدم');
+        final myAvatar = myData['avatarUrl'] as String? ?? '';
 
         return DefaultTabController(
-          length: 2,
+          length: 3,
           child: Scaffold(
             appBar: AppBar(
-              title: const Text('نديم شات'),
+              title: Row(
+                children: [
+                  GestureDetector(
+                    onTap: () => _openSettings(
+                      context: context,
+                      uid: currentUser.uid,
+                      email: currentUser.email ?? '',
+                    ),
+                    child: CircleAvatar(
+                      radius: 19,
+                      backgroundColor: Colors.white24,
+                      backgroundImage:
+                          myAvatar.isNotEmpty ? NetworkImage(myAvatar) : null,
+                      child: myAvatar.isEmpty
+                          ? Text(
+                              myName.isNotEmpty
+                                  ? myName[0].toUpperCase()
+                                  : 'ن',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            )
+                          : null,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  const Text(
+                    'نديم',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 20),
+                  ),
+                ],
+              ),
               actions: [
-                StreamBuilder<QuerySnapshot>(
-                  stream: FirebaseFirestore.instance
-                      .collection('users')
-                      .doc(currentUser.uid)
-                      .collection('notifications')
-                      .where('isRead', isEqualTo: false)
-                      .snapshots(),
-                  builder: (context, notifSnap) {
-                    final unread = notifSnap.data?.docs.length ?? 0;
-                    return Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        IconButton(
-                          icon: const Icon(Icons.notifications_outlined),
-                          tooltip: 'الإشعارات',
-                          onPressed: () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => Directionality(
-                                  textDirection: TextDirection.rtl,
-                                  child: NotificationsScreen(
-                                    currentUid: currentUser.uid,
-                                    myData: myData,
-                                    onOpenChat: (targetUid, targetName, targetData) {
-                                      _openPrivateChat(
-                                        context: context,
-                                        currentUid: currentUser.uid,
-                                        targetUid: targetUid,
-                                        targetName: targetName,
-                                        myData: myData,
-                                        targetData: targetData,
-                                      );
-                                    },
-                                  ),
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                        if (unread > 0)
-                          Positioned(
-                            top: 8,
-                            right: 8,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 5,
-                                vertical: 1,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.red,
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Text(
-                                unread > 9 ? '+9' : '$unread',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                          ),
-                      ],
-                    );
-                  },
-                ),
                 IconButton(
                   icon: const Icon(Icons.settings),
-                  tooltip: 'الإعدادات والخصوصية',
-                  onPressed: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => Directionality(
-                          textDirection: TextDirection.rtl,
-                          child: SettingsScreen(
-                            uid: currentUser.uid,
-                            email: currentUser.email ?? '',
-                          ),
-                        ),
-                      ),
-                    );
-                  },
+                  tooltip: 'الإعدادات والبروفايل',
+                  onPressed: () => _openSettings(
+                    context: context,
+                    uid: currentUser.uid,
+                    email: currentUser.email ?? '',
+                  ),
                 ),
                 IconButton(
                   icon: const Icon(Icons.logout),
@@ -749,23 +835,89 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   },
                 ),
               ],
-              bottom: const TabBar(
+              bottom: TabBar(
                 indicatorColor: Colors.white,
                 labelColor: Colors.white,
                 unselectedLabelColor: Colors.white70,
                 tabs: [
-                  Tab(icon: Icon(Icons.public), text: 'الدردشة العامة'),
-                  Tab(icon: Icon(Icons.people), text: 'المحادثات والأشخاص'),
+                  const Tab(icon: Icon(Icons.dynamic_feed), text: 'المنشورات'),
+                  const Tab(icon: Icon(Icons.chat), text: 'الدردشات'),
+                  Tab(
+                    child: StreamBuilder<QuerySnapshot>(
+                      stream: FirebaseFirestore.instance
+                          .collection('users')
+                          .doc(currentUser.uid)
+                          .collection('notifications')
+                          .where('isRead', isEqualTo: false)
+                          .snapshots(),
+                      builder: (context, notifSnap) {
+                        final unread = notifSnap.data?.docs.length ?? 0;
+                        return Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            const Icon(Icons.notifications_outlined, size: 20),
+                            const SizedBox(width: 4),
+                            const Text('الإشعارات'),
+                            if (unread > 0) ...[
+                              const SizedBox(width: 4),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 5,
+                                  vertical: 1,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.red,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Text(
+                                  unread > 9 ? '+9' : '$unread',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        );
+                      },
+                    ),
+                  ),
                 ],
               ),
             ),
             body: TabBarView(
               children: [
-                ChatRoomView(
-                  collectionPath: 'public_messages',
-                  title: 'غرفة الوطن العربي العامة',
+                FeedAndStoriesTab(
+                  currentUid: currentUser.uid,
+                  myName: myName,
+                  myAvatar: myAvatar,
+                  blockedUsers: blockedUsers,
+                  soundEnabled: _soundEnabled,
+                  onUserTap: (targetUid) => _showUserQuickActions(
+                    context: context,
+                    currentUid: currentUser.uid,
+                    targetUid: targetUid,
+                    myData: myData,
+                  ),
+                ),
+                ChatsSectionTab(
+                  currentUid: currentUser.uid,
+                  myData: myData,
                   blockedUsers: blockedUsers,
                   soundEnabled: _soundEnabled && publicNotifEnabled,
+                  searchController: _searchController,
+                  searchQuery: _searchQuery,
+                  onOpenPrivateChat: (targetUid, targetName, targetData) =>
+                      _openPrivateChat(
+                    context: context,
+                    currentUid: currentUser.uid,
+                    targetUid: targetUid,
+                    targetName: targetName,
+                    myData: myData,
+                    targetData: targetData,
+                  ),
                   onSenderTap: (senderUid) => _showUserQuickActions(
                     context: context,
                     currentUid: currentUser.uid,
@@ -773,150 +925,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     myData: myData,
                   ),
                 ),
-                Column(
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.all(10),
-                      child: TextField(
-                        controller: _searchController,
-                        decoration: InputDecoration(
-                          hintText: 'ابحث عن شخص بالاسم أو البريد...',
-                          prefixIcon: const Icon(Icons.search),
-                          suffixIcon: _searchQuery.isNotEmpty
-                              ? IconButton(
-                                  icon: const Icon(Icons.clear),
-                                  onPressed: () => _searchController.clear(),
-                                )
-                              : null,
-                          filled: true,
-                          fillColor: Colors.white,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide: BorderSide.none,
-                          ),
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: StreamBuilder<QuerySnapshot>(
-                        stream: FirebaseFirestore.instance
-                            .collection('users')
-                            .snapshots(),
-                        builder: (context, snapshot) {
-                          if (!snapshot.hasData) {
-                            return const Center(
-                              child: CircularProgressIndicator(),
-                            );
-                          }
-
-                          final users = snapshot.data!.docs
-                              .where((doc) => doc.id != currentUser.uid)
-                              .where((doc) {
-                            final data =
-                                doc.data() as Map<String, dynamic>? ?? {};
-                            if (_searchQuery.isEmpty) return true;
-                            final uname =
-                                (data['username'] as String? ?? '').toLowerCase();
-                            final uemail =
-                                (data['email'] as String? ?? '').toLowerCase();
-                            return uname.contains(_searchQuery) ||
-                                uemail.contains(_searchQuery);
-                          }).toList();
-
-                          if (users.isEmpty) {
-                            return const Center(
-                              child: Text('لا يوجد أعضاء مطابقون للبحث.'),
-                            );
-                          }
-
-                          return ListView.separated(
-                            itemCount: users.length,
-                            separatorBuilder: (_, __) =>
-                                const Divider(height: 1),
-                            itemBuilder: (context, index) {
-                              final doc = users[index];
-                              final data =
-                                  doc.data() as Map<String, dynamic>? ?? {};
-                              final displayName =
-                                  (data['username'] as String?)
-                                              ?.trim()
-                                              .isNotEmpty ==
-                                          true
-                                      ? data['username'] as String
-                                      : (data['email'] as String? ?? 'مستخدم');
-                              final bio = data['bio'] as String? ??
-                                  'اضغط لبدء محادثة خاصة';
-                              final showOnline =
-                                  data['showOnlineStatus'] as bool? ?? true;
-                              final isOnline = showOnline &&
-                                  (data['isOnline'] as bool? ?? false);
-                              final isBlocked = blockedUsers.contains(doc.id);
-
-                              return ListTile(
-                                leading: Stack(
-                                  children: [
-                                    CircleAvatar(
-                                      backgroundColor: const Color(0xFF20B2AA),
-                                      child: Text(
-                                        displayName.isNotEmpty
-                                            ? displayName[0].toUpperCase()
-                                            : 'ن',
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                        ),
-                                      ),
-                                    ),
-                                    if (isOnline)
-                                      Positioned(
-                                        bottom: 0,
-                                        right: 0,
-                                        child: Container(
-                                          width: 11,
-                                          height: 11,
-                                          decoration: BoxDecoration(
-                                            color: Colors.green,
-                                            shape: BoxShape.circle,
-                                            border: Border.all(
-                                              color: Colors.white,
-                                              width: 2,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                                title: Text(displayName),
-                                subtitle: Text(
-                                  isBlocked
-                                      ? 'هذا الحساب محظور'
-                                      : (isOnline ? 'متصل الآن • $bio' : bio),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                trailing: Icon(
-                                  isBlocked
-                                      ? Icons.block
-                                      : Icons.arrow_forward_ios,
-                                  size: 16,
-                                  color: isBlocked
-                                      ? Colors.red
-                                      : const Color(0xFF008080),
-                                ),
-                                onTap: () => _openPrivateChat(
-                                  context: context,
-                                  currentUid: currentUser.uid,
-                                  targetUid: doc.id,
-                                  targetName: displayName,
-                                  myData: myData,
-                                  targetData: data,
-                                ),
-                              );
-                            },
-                          );
-                        },
-                      ),
-                    ),
-                  ],
+                NotificationsScreen(
+                  currentUid: currentUser.uid,
+                  myData: myData,
+                  onOpenChat: (targetUid, targetName, targetData) =>
+                      _openPrivateChat(
+                    context: context,
+                    currentUid: currentUser.uid,
+                    targetUid: targetUid,
+                    targetName: targetName,
+                    myData: myData,
+                    targetData: targetData,
+                  ),
                 ),
               ],
             ),
@@ -927,791 +947,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 }
 
-class NotificationsScreen extends StatelessWidget {
+class ChatsSectionTab extends StatelessWidget {
   final String currentUid;
   final Map<String, dynamic> myData;
+  final List<String> blockedUsers;
+  final bool soundEnabled;
+  final TextEditingController searchController;
+  final String searchQuery;
   final void Function(
     String targetUid,
     String targetName,
     Map<String, dynamic> targetData,
-  ) onOpenChat;
+  ) onOpenPrivateChat;
+  final void Function(String senderUid) onSenderTap;
 
-  const NotificationsScreen({
-    super.key,
-    required this.currentUid,
-    required this.myData,
-    required this.onOpenChat,
-  });
-
-  Future<void> _markAllAsRead() async {
-    final snap = await FirebaseFirestore.instance
-        .collection('users')
-        .doc(currentUid)
-        .collection('notifications')
-        .where('isRead', isEqualTo: false)
-        .get();
-
-    for (final doc in snap.docs) {
-      await doc.reference.update({'isRead': true});
-    }
-  }
-
-  Future<void> _clearAll() async {
-    final snap = await FirebaseFirestore.instance
-        .collection('users')
-        .doc(currentUid)
-        .collection('notifications')
-        .get();
-
-    for (final doc in snap.docs) {
-      await doc.reference.delete();
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('الإشعارات'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.done_all),
-            tooltip: 'تحديد الكل كمقروء',
-            onPressed: _markAllAsRead,
-          ),
-          IconButton(
-            icon: const Icon(Icons.delete_sweep_outlined),
-            tooltip: 'مسح الإشعارات',
-            onPressed: _clearAll,
-          ),
-        ],
-      ),
-      body: StreamBuilder<QuerySnapshot>(
-        stream: FirebaseFirestore.instance
-            .collection('users')
-            .doc(currentUid)
-            .collection('notifications')
-            .orderBy('timestamp', descending: true)
-            .snapshots(),
-        builder: (context, snapshot) {
-          if (!snapshot.hasData) {
-            return const Center(child: CircularProgressIndicator());
-          }
-
-          final docs = snapshot.data!.docs;
-          if (docs.isEmpty) {
-            return const Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.notifications_none,
-                    size: 56,
-                    color: Colors.black38,
-                  ),
-                  SizedBox(height: 8),
-                  Text(
-                    'لا توجد إشعارات حالياً.',
-                    style: TextStyle(color: Colors.black54),
-                  ),
-                ],
-              ),
-            );
-          }
-
-          return ListView.separated(
-            itemCount: docs.length,
-            separatorBuilder: (_, __) => const Divider(height: 1),
-            itemBuilder: (context, index) {
-              final doc = docs[index];
-              final data = doc.data() as Map<String, dynamic>;
-              final isRead = data['isRead'] as bool? ?? false;
-              final title = data['title'] as String? ?? 'إشعار جديد';
-              final body = data['body'] as String? ?? '';
-              final senderId = data['senderId'] as String? ?? '';
-              final senderName = data['senderName'] as String? ?? 'مستخدم';
-
-              return ListTile(
-                tileColor: isRead ? null : const Color(0xFFE0F7F7),
-                leading: CircleAvatar(
-                  backgroundColor:
-                      isRead ? Colors.teal.shade200 : const Color(0xFF008080),
-                  child: const Icon(
-                    Icons.chat_bubble_outline,
-                    color: Colors.white,
-                    size: 18,
-                  ),
-                ),
-                title: Text(
-                  title,
-                  style: TextStyle(
-                    fontWeight: isRead ? FontWeight.normal : FontWeight.bold,
-                  ),
-                ),
-                subtitle: Text(
-                  body,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                trailing: isRead
-                    ? null
-                    : const Icon(Icons.circle, size: 10, color: Colors.teal),
-                onTap: () async {
-                  await doc.reference.update({'isRead': true});
-                  if (senderId.isNotEmpty) {
-                    final userDoc = await FirebaseFirestore.instance
-                        .collection('users')
-                        .doc(senderId)
-                        .get();
-                    if (context.mounted) {
-                      Navigator.pop(context);
-                      onOpenChat(
-                        senderId,
-                        senderName,
-                        userDoc.data() ?? <String, dynamic>{},
-                      );
-                    }
-                  }
-                },
-              );
-            },
-          );
-        },
-      ),
-    );
-  }
-}
-
-class SettingsScreen extends StatefulWidget {
-  final String uid;
-  final String email;
-
-  const SettingsScreen({
-    super.key,
-    required this.uid,
-    required this.email,
-  });
-
-  @override
-  State<SettingsScreen> createState() => _SettingsScreenState();
-}
-
-class _SettingsScreenState extends State<SettingsScreen> {
-  final _nameController = TextEditingController();
-  final _bioController = TextEditingController();
-  bool _loadedInitial = false;
-  bool _saving = false;
-  bool _showOnlineStatus = true;
-  bool _allowPrivateMessages = true;
-  bool _soundEnabled = true;
-  bool _publicNotifEnabled = true;
-  bool _privateNotifEnabled = true;
-  List<String> _blockedUsers = [];
-
-  @override
-  void dispose() {
-    _nameController.dispose();
-    _bioController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _saveProfileAndPrivacy() async {
-    final newName = _nameController.text.trim();
-    final newBio = _bioController.text.trim();
-
-    if (newName.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('يرجى إدخال اسم المستخدم.')),
-      );
-      return;
-    }
-
-    setState(() => _saving = true);
-    try {
-      final usersCol = FirebaseFirestore.instance.collection('users');
-      final nameLower = newName.toLowerCase();
-
-      final duplicate = await usersCol
-          .where('usernameLower', isEqualTo: nameLower)
-          .get();
-      final takenByOther = duplicate.docs.any((d) => d.id != widget.uid);
-
-      if (takenByOther) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('اسم المستخدم مستخدم من قِبل شخص آخر.'),
-            ),
-          );
-        }
-        return;
-      }
-
-      await usersCol.doc(widget.uid).set({
-        'username': newName,
-        'usernameLower': nameLower,
-        'bio': newBio.isEmpty ? 'مرحباً بك في نديم شات' : newBio,
-        'showOnlineStatus': _showOnlineStatus,
-        'allowPrivateMessages': _allowPrivateMessages,
-        'soundEnabled': _soundEnabled,
-        'publicNotifEnabled': _publicNotifEnabled,
-        'privateNotifEnabled': _privateNotifEnabled,
-      }, SetOptions(merge: true));
-
-      await FirebaseAuth.instance.currentUser?.updateDisplayName(newName);
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('تم حفظ الإعدادات والأصوات والخصوصية بنجاح.'),
-          ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
-  }
-
-  Future<void> _unblockUser(String targetUid) async {
-    await FirebaseFirestore.instance.collection('users').doc(widget.uid).set({
-      'blockedUsers': FieldValue.arrayRemove([targetUid]),
-    }, SetOptions(merge: true));
-
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('تم إلغاء الحظر.')),
-      );
-    }
-  }
-
-  Future<void> _confirmLogout() async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (_) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: AlertDialog(
-          title: const Text('تسجيل الخروج'),
-          content: const Text('هل أنت متأكد من رغبتك في تسجيل الخروج من حسابك؟'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('إلغاء'),
-            ),
-            ElevatedButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('خروج'),
-            ),
-          ],
-        ),
-      ),
-    );
-
-    if (confirm == true) {
-      await FirebaseFirestore.instance.collection('users').doc(widget.uid).set({
-        'isOnline': false,
-        'lastSeen': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
-      await FirebaseAuth.instance.signOut();
-      if (mounted) {
-        Navigator.of(context).popUntil((route) => route.isFirst);
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('الإعدادات والخصوصية')),
-      body: StreamBuilder<DocumentSnapshot>(
-        stream: FirebaseFirestore.instance
-            .collection('users')
-            .doc(widget.uid)
-            .snapshots(),
-        builder: (context, snapshot) {
-          if (!snapshot.hasData) {
-            return const Center(child: CircularProgressIndicator());
-          }
-
-          final data = snapshot.data!.data() as Map<String, dynamic>? ??
-              <String, dynamic>{};
-
-          if (!_loadedInitial) {
-            _nameController.text =
-                data['username'] as String? ?? widget.email.split('@').first;
-            _bioController.text =
-                data['bio'] as String? ?? 'مرحباً بك في نديم شات';
-            _showOnlineStatus = data['showOnlineStatus'] as bool? ?? true;
-            _allowPrivateMessages =
-                data['allowPrivateMessages'] as bool? ?? true;
-            _soundEnabled = data['soundEnabled'] as bool? ?? true;
-            _publicNotifEnabled = data['publicNotifEnabled'] as bool? ?? true;
-            _privateNotifEnabled = data['privateNotifEnabled'] as bool? ?? true;
-            _loadedInitial = true;
-          }
-
-          _blockedUsers = List<String>.from(data['blockedUsers'] ?? []);
-
-          return ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              const Text(
-                'الملف الشخصي والهوية',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: Color(0xFF006666),
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _nameController,
-                decoration: const InputDecoration(
-                  labelText: 'اسم المستخدم الفريد',
-                  prefixIcon: Icon(Icons.badge_outlined),
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _bioController,
-                maxLines: 2,
-                decoration: const InputDecoration(
-                  labelText: 'النبذة التعريفية',
-                  prefixIcon: Icon(Icons.info_outline),
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 12),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading:
-                    const Icon(Icons.verified_user, color: Color(0xFF008080)),
-                title: const Text('البريد الإلكتروني المرتبط بالحساب'),
-                subtitle: Text(
-                  '${widget.email} • غير قابل للربط بأكثر من حساب',
-                ),
-              ),
-              const Divider(height: 28),
-              const Text(
-                'الأصوات والإشعارات',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: Color(0xFF006666),
-                ),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('أصوات الإشعارات والرسائل'),
-                subtitle: const Text('تشغيل نغمة تنبيه عند وصول أو إرسال رسالة'),
-                value: _soundEnabled,
-                onChanged: (val) async {
-                  setState(() => _soundEnabled = val);
-                  if (val) {
-                    await NotificationSoundHelper.playIncomingAlert();
-                  }
-                },
-              ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.volume_up, color: Color(0xFF008080)),
-                title: const Text('تجربة صوت الإشعار'),
-                subtitle: const Text('اضغط لسماع نغمة تنبيه الرسائل'),
-                onTap: () => NotificationSoundHelper.playIncomingAlert(),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('إشعارات المحادثات الخاصة'),
-                subtitle: const Text('تنبيه فوري عند وصول رسالة خاصة جديدة'),
-                value: _privateNotifEnabled,
-                onChanged: (val) => setState(() => _privateNotifEnabled = val),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('إشعارات الدردشة العامة'),
-                subtitle: const Text('صوت تنبيه للرسائل الجديدة في الغرفة العامة'),
-                value: _publicNotifEnabled,
-                onChanged: (val) => setState(() => _publicNotifEnabled = val),
-              ),
-              const Divider(height: 28),
-              const Text(
-                'الخصوصية والظهور',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: Color(0xFF006666),
-                ),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('إظهار حالة الاتصال'),
-                subtitle: const Text('السماح للآخرين برؤية متى تكون متصلاً'),
-                value: _showOnlineStatus,
-                onChanged: (val) => setState(() => _showOnlineStatus = val),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('السماح بالمحادثات الخاصة'),
-                subtitle: const Text('استقبال رسائل خاصة من الأعضاء'),
-                value: _allowPrivateMessages,
-                onChanged: (val) => setState(() => _allowPrivateMessages = val),
-              ),
-              const SizedBox(height: 12),
-              SizedBox(
-                height: 46,
-                child: ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF008080),
-                    foregroundColor: Colors.white,
-                  ),
-                  onPressed: _saving ? null : _saveProfileAndPrivacy,
-                  icon: _saving
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            color: Colors.white,
-                            strokeWidth: 2,
-                          ),
-                        )
-                      : const Icon(Icons.save),
-                  label: const Text('حفظ التغييرات'),
-                ),
-              ),
-              const Divider(height: 28),
-              Text(
-                'الحسابات المحظورة (${_blockedUsers.length})',
-                style: const TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: Color(0xFF006666),
-                ),
-              ),
-              const SizedBox(height: 8),
-              if (_blockedUsers.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 8),
-                  child: Text(
-                    'لا توجد حسابات محظورة حالياً.',
-                    style: TextStyle(color: Colors.black54),
-                  ),
-                )
-              else
-                ..._blockedUsers.map(
-                  (blockedUid) => FutureBuilder<DocumentSnapshot>(
-                    future: FirebaseFirestore.instance
-                        .collection('users')
-                        .doc(blockedUid)
-                        .get(),
-                    builder: (context, bSnap) {
-                      final bData =
-                          bSnap.data?.data() as Map<String, dynamic>? ?? {};
-                      final bName = (bData['username'] as String?)
-                                  ?.trim()
-                                  .isNotEmpty ==
-                              true
-                          ? bData['username'] as String
-                          : (bData['email'] as String? ?? blockedUid);
-                      return ListTile(
-                        leading: const Icon(Icons.block, color: Colors.red),
-                        title: Text(bName),
-                        trailing: TextButton(
-                          onPressed: () => _unblockUser(blockedUid),
-                          child: const Text('إلغاء الحظر'),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              const Divider(height: 28),
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.red,
-                  side: const BorderSide(color: Colors.red),
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                ),
-                onPressed: _confirmLogout,
-                icon: const Icon(Icons.logout),
-                label: const Text('تسجيل الخروج'),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-  }
-}
-
-class ChatRoomView extends StatefulWidget {
-  final String collectionPath;
-  final String title;
-  final bool isPrivate;
-  final String? recipientUid;
-  final bool soundEnabled;
-  final List<String> blockedUsers;
-  final bool iBlockedOther;
-  final bool otherBlockedMe;
-  final bool otherAllowsPrivate;
-  final void Function(String senderUid)? onSenderTap;
-  final VoidCallback? onToggleBlock;
-
-  const ChatRoomView({
-    super.key,
-    required this.collectionPath,
-    required this.title,
-    this.isPrivate = false,
-    this.recipientUid,
-    this.soundEnabled = true,
-    this.blockedUsers = const [],
-    this.iBlockedOther = false,
-    this.otherBlockedMe = false,
-    this.otherAllowsPrivate = true,
-    this.onSenderTap,
-    this.onToggleBlock,
-  });
-
-  @override
-  State<ChatRoomView> createState() => _ChatRoomViewState();
-}
-
-class _ChatRoomViewState extends State<ChatRoomView> {
-  final _msgController = TextEditingController();
-  String? _lastSeenDocId;
-
-  @override
-  void dispose() {
-    _msgController.dispose();
-    super.dispose();
-  }
-
-  bool get _canSend {
-    if (!widget.isPrivate) return true;
-    return !widget.iBlockedOther &&
-        !widget.otherBlockedMe &&
-        widget.otherAllowsPrivate;
-  }
-
-  String get _blockedReason {
-    if (widget.iBlockedOther) {
-      return 'لقد قمت بحظر هذا المستخدم. ألغِ الحظر لإرسال الرسائل.';
-    }
-    if (widget.otherBlockedMe) {
-      return 'لا يمكنك إرسال رسائل لهذا الحساب حالياً.';
-    }
-    if (!widget.otherAllowsPrivate) {
-      return 'هذا المستخدم أوقف استقبال المحادثات الخاصة.';
-    }
-    return '';
-  }
-
-  Future<void> _sendMessage() async {
-    if (!_canSend) return;
-    final text = _msgController.text.trim();
-    if (text.isEmpty) return;
-
-    final user = FirebaseAuth.instance.currentUser!;
-    _msgController.clear();
-
-    if (widget.soundEnabled) {
-      await NotificationSoundHelper.playSendTick();
-    }
-
-    final userDoc = await FirebaseFirestore.instance
-        .collection('users')
-        .doc(user.uid)
-        .get();
-    final userData = userDoc.data() ?? {};
-    final senderName =
-        (userData['username'] as String?)?.trim().isNotEmpty == true
-            ? userData['username'] as String
-            : (user.displayName?.trim().isNotEmpty == true
-                ? user.displayName!
-                : (user.email ?? 'مستخدم'));
-
-    await FirebaseFirestore.instance.collection(widget.collectionPath).add({
-      'text': text,
-      'senderId': user.uid,
-      'senderName': senderName,
-      'senderEmail': user.email ?? 'مستخدم',
-      'timestamp': FieldValue.serverTimestamp(),
-    });
-
-    if (widget.isPrivate &&
-        widget.recipientUid != null &&
-        widget.recipientUid != user.uid) {
-      await FirebaseFirestore.instance
-          .collection('users')
-          .doc(widget.recipientUid)
-          .collection('notifications')
-          .add({
-        'title': 'رسالة خاصة من $senderName',
-        'body': text,
-        'senderId': user.uid,
-        'senderName': senderName,
-        'isRead': false,
-        'timestamp': FieldValue.serverTimestamp(),
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final currentUid = FirebaseAuth.instance.currentUser!.uid;
-
-    return Column(
-      children: [
-        Expanded(
-          child: StreamBuilder<QuerySnapshot>(
-            stream: FirebaseFirestore.instance
-                .collection(widget.collectionPath)
-                .orderBy('timestamp', descending: true)
-                .snapshots(),
-            builder: (context, snapshot) {
-              if (!snapshot.hasData) {
-                return const Center(child: CircularProgressIndicator());
-              }
-              final docs = snapshot.data!.docs.where((d) {
-                final data = d.data() as Map<String, dynamic>;
-                final senderId = data['senderId'] as String? ?? '';
-                if (!widget.isPrivate &&
-                    widget.blockedUsers.contains(senderId)) {
-                  return false;
-                }
-                return true;
-              }).toList();
-
-              if (docs.isNotEmpty) {
-                final newest = docs.first;
-                final newestData = newest.data() as Map<String, dynamic>;
-                final newestSender = newestData['senderId'] as String? ?? '';
-                if (_lastSeenDocId != null &&
-                    _lastSeenDocId != newest.id &&
-                    newestSender != currentUid &&
-                    widget.soundEnabled) {
-                  NotificationSoundHelper.playIncomingAlert();
-                }
-                _lastSeenDocId = newest.id;
-              }
-
-              return ListView.builder(
-                reverse: true,
-                padding: const EdgeInsets.all(12),
-                itemCount: docs.length,
-                itemBuilder: (context, index) {
-                  final data = docs[index].data() as Map<String, dynamic>;
-                  final senderId = data['senderId'] as String? ?? '';
-                  final isMe = senderId == currentUid;
-                  final label =
-                      (data['senderName'] as String?)?.trim().isNotEmpty == true
-                          ? data['senderName'] as String
-                          : (data['senderEmail'] as String? ?? '');
-
-                  return Align(
-                    alignment:
-                        isMe ? Alignment.centerRight : Alignment.centerLeft,
-                    child: Container(
-                      margin: const EdgeInsets.symmetric(vertical: 4),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 10,
-                      ),
-                      decoration: BoxDecoration(
-                        color: isMe
-                            ? const Color(0xFF008080)
-                            : const Color(0xFFD5F3F3),
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (!isMe)
-                            GestureDetector(
-                              onTap:
-                                  widget.onSenderTap == null || senderId.isEmpty
-                                      ? null
-                                      : () => widget.onSenderTap!(senderId),
-                              child: Text(
-                                label,
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                  color: Color(0xFF005555),
-                                ),
-                              ),
-                            ),
-                          Text(
-                            data['text'] ?? '',
-                            style: TextStyle(
-                              color: isMe ? Colors.white : Colors.black87,
-                              fontSize: 15,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              );
-            },
-          ),
-        ),
-        if (!_canSend)
-          Container(
-            width: double.infinity,
-            color: const Color(0xFFFFEBEE),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    _blockedReason,
-                    style: const TextStyle(color: Colors.red, fontSize: 13),
-                  ),
-                ),
-                if (widget.iBlockedOther && widget.onToggleBlock != null)
-                  TextButton(
-                    onPressed: widget.onToggleBlock,
-                    child: const Text('إلغاء الحظر'),
-                  ),
-              ],
-            ),
-          )
-        else
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            color: Colors.white,
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _msgController,
-                    decoration: InputDecoration(
-                      hintText: 'اكتب رسالتك هنا...',
-                      filled: true,
-                      fillColor: const Color(0xFFF0FAFA),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 10,
-                      ),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(24),
-                        borderSide: BorderSide.none,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                CircleAvatar(
-                  backgroundColor: const Color(0xFF008080),
-                  child: IconButton(
-                    icon: const Icon(Icons.send, color: Colors.white),
-                    onPressed: _sendMessage,
-                  ),
-                ),
-              ],
-            ),
-          ),
-      ],
-    );
-  }
-}
+  
