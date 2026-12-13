@@ -14,7 +14,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -25,15 +25,28 @@ jobs:
           flutter-version: '3.24.5'
           channel: 'stable'
 
+      - name: Scaffold clean Flutter v2 project
+        run: |
+          mkdir -p /tmp/flutter_build
+          flutter create --org com.nadeemchat --project-name nadeem_chat /tmp/flutter_build
+          cp pubspec.yaml /tmp/flutter_build/pubspec.yaml
+          mkdir -p /tmp/flutter_build/lib
+          cp -r lib/* /tmp/flutter_build/lib/
+          if [ -f android/app/google-services.json ]; then
+            mkdir -p /tmp/flutter_build/android/app
+            cp android/app/google-services.json /tmp/flutter_build/android/app/google-services.json
+          fi
+
       - name: Install dependencies
+        working-directory: /tmp/flutter_build
         run: flutter pub get
 
       - name: Build release APK
+        working-directory: /tmp/flutter_build
         run: flutter build apk --release
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: nadeem-chat-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
-          
+          path: /tmp/flutter_build/build/app/outputs/flutter-apk/app-release.apk
