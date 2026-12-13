@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -8,6 +9,8 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:video_player/video_player.dart';
+import 'package:audioplayers/audioplayers.dart';
+import 'package:path_provider/path_provider.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -199,8 +202,13 @@ class _LoginScreenState extends State<LoginScreen> {
           'avatarUrl': '',
           'bio': 'مرحباً بك في نديم',
           'showOnlineStatus': true,
+          'showLastSeen': true,
+          'showTypingStatus': true,
+          'autoSaveMedia': false,
+          'subscriberBadgeEnabled': true,
           'allowPrivateMessages': true,
           'soundEnabled': true,
+          'notifTone': 'classic',
           'publicNotifEnabled': true,
           'privateNotifEnabled': true,
           'isOnline': true,
@@ -339,25 +347,46 @@ class _LoginScreenState extends State<LoginScreen> {
 }
 
 class NotificationSoundHelper {
-  static Future<void> playIncomingAlert() async {
-    await SystemSound.play(SystemSoundType.alert);
-    await HapticFeedback.lightImpact();
+  static final AudioPlayer _player = AudioPlayer();
+
+  static Future<void> playIncomingAlert({String tone = 'classic'}) async {
+    try {
+      if (tone == 'chime') {
+        await HapticFeedback.mediumImpact();
+        await SystemSound.play(SystemSoundType.click);
+      } else if (tone == 'gentle') {
+        await HapticFeedback.selectionClick();
+        await SystemSound.play(SystemSoundType.click);
+      } else {
+        await HapticFeedback.lightImpact();
+        await SystemSound.play(SystemSoundType.alert);
+      }
+    } catch (_) {
+      await SystemSound.play(SystemSoundType.alert);
+    }
   }
 
   static Future<void> playSendTick() async {
-    await SystemSound.play(SystemSoundType.click);
+    try {
+      await _player.stop();
+      await SystemSound.play(SystemSoundType.click);
+    } catch (_) {}
   }
 }
 
 class MediaUploadHelper {
   static final ImagePicker _picker = ImagePicker();
 
-  static Future<XFile?> pickImage() async {
-    return _picker.pickImage(source: ImageSource.gallery, imageQuality: 80);
+  static Future<XFile?> pickImage({
+    ImageSource source = ImageSource.gallery,
+  }) async {
+    return _picker.pickImage(source: source, imageQuality: 80);
   }
 
-  static Future<XFile?> pickVideo() async {
-    return _picker.pickVideo(source: ImageSource.gallery);
+  static Future<XFile?> pickVideo({
+    ImageSource source = ImageSource.gallery,
+  }) async {
+    return _picker.pickVideo(source: source);
   }
 
   static Future<String> uploadFile({
@@ -367,6 +396,126 @@ class MediaUploadHelper {
     final ref = FirebaseStorage.instance.ref().child(storagePath);
     await ref.putFile(file);
     return ref.getDownloadURL();
+  }
+
+  static Future<File?> autoSaveMediaToLocalFolder({
+    required String url,
+    required String mediaType,
+  }) async {
+    if (url.isEmpty) return null;
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final saveDir = Directory('${dir.path}/NadeemMedia');
+      if (!await saveDir.exists()) {
+        await saveDir.create(recursive: true);
+      }
+      final ext = mediaType == 'video'
+          ? 'mp4'
+          : (mediaType == 'audio' ? 'm4a' : 'jpg');
+      final fileName =
+          'nadeem_${DateTime.now().millisecondsSinceEpoch}.$ext';
+      final targetFile = File('${saveDir.path}/$fileName');
+      if (await targetFile.exists()) return targetFile;
+
+      final httpClient = HttpClient();
+      final request = await httpClient.getUrl(Uri.parse(url));
+      final response = await request.close();
+      if (response.statusCode == 200) {
+        final bytes = await consolidateHttpClientResponseBytes(response);
+        await targetFile.writeAsBytes(bytes);
+        return targetFile;
+      }
+    } catch (_) {}
+    return null;
+  }
+}
+
+class AudioMessagePlayer extends StatefulWidget {
+  final String url;
+  final bool isMe;
+  const AudioMessagePlayer({super.key, required this.url, required this.isMe});
+
+  @override
+  State<AudioMessagePlayer> createState() => _AudioMessagePlayerState();
+}
+
+class _AudioMessagePlayerState extends State<AudioMessagePlayer> {
+  final AudioPlayer _audioPlayer = AudioPlayer();
+  bool _playing = false;
+  Duration _position = Duration.zero;
+  Duration _duration = Duration.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    _audioPlayer.onPlayerStateChanged.listen((state) {
+      if (mounted) {
+        setState(() => _playing = state == PlayerState.playing);
+      }
+    });
+    _audioPlayer.onPositionChanged.listen((pos) {
+      if (mounted) setState(() => _position = pos);
+    });
+    _audioPlayer.onDurationChanged.listen((dur) {
+      if (mounted) setState(() => _duration = dur);
+    });
+  }
+
+  @override
+  void dispose() {
+    _audioPlayer.dispose();
+    super.dispose();
+  }
+
+  Future<void> _togglePlay() async {
+    if (_playing) {
+      await _audioPlayer.pause();
+    } else {
+      await _audioPlayer.play(UrlSource(widget.url));
+    }
+  }
+
+  String _fmt(Duration d) {
+    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = widget.isMe ? Colors.white : const Color(0xFF006666);
+    final maxMs = _duration.inMilliseconds > 0
+        ? _duration.inMilliseconds.toDouble()
+        : 1.0;
+    final curMs = _position.inMilliseconds
+        .clamp(0, _duration.inMilliseconds > 0 ? _duration.inMilliseconds : 1)
+        .toDouble();
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(
+          icon: Icon(_playing ? Icons.pause_circle : Icons.play_circle, color: fg),
+          onPressed: _togglePlay,
+        ),
+        SizedBox(
+          width: 120,
+          child: Slider(
+            value: curMs,
+            max: maxMs,
+            activeColor: fg,
+            inactiveColor: fg.withOpacity(0.3),
+            onChanged: (v) async {
+              await _audioPlayer.seek(Duration(milliseconds: v.toInt()));
+            },
+          ),
+        ),
+        Text(
+          _fmt(_playing ? _position : _duration),
+          style: TextStyle(fontSize: 11, color: fg),
+        ),
+      ],
+    );
   }
 }
 
@@ -458,6 +607,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _initialNotifLoaded = false;
   int _lastUnreadCount = 0;
   bool _soundEnabled = true;
+  String _notifTone = 'classic';
   bool _privateNotifEnabled = true;
 
   @override
@@ -500,7 +650,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (unreadCount > _lastUnreadCount &&
           _soundEnabled &&
           _privateNotifEnabled) {
-        await NotificationSoundHelper.playIncomingAlert();
+        await NotificationSoundHelper.playIncomingAlert(tone: _notifTone);
       }
       _lastUnreadCount = unreadCount;
     });
@@ -572,393 +722,4 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  void _openPrivateChat({
-    required BuildContext context,
-    required String currentUid,
-    required String targetUid,
-    required String targetName,
-    required Map<String, dynamic> myData,
-    required Map<String, dynamic> targetData,
-  }) {
-    final myBlocked = List<String>.from(myData['blockedUsers'] ?? []);
-    final targetBlocked = List<String>.from(targetData['blockedUsers'] ?? []);
-    final iBlockedTarget = myBlocked.contains(targetUid);
-    final targetBlockedMe = targetBlocked.contains(currentUid);
-    final allowsPrivate = targetData['allowPrivateMessages'] as bool? ?? true;
-    final soundEnabled = myData['soundEnabled'] as bool? ?? true;
-
-    final roomId = _chatRoomId(currentUid, targetUid);
-
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => Directionality(
-          textDirection: TextDirection.rtl,
-          child: Scaffold(
-            appBar: AppBar(
-              title: Text(targetName),
-              actions: [
-                PopupMenuButton<String>(
-                  icon: const Icon(Icons.more_vert),
-                  onSelected: (value) async {
-                    if (value == 'block') {
-                      await _toggleBlockUser(targetUid, iBlockedTarget);
-                      if (context.mounted) Navigator.pop(context);
-                    }
-                  },
-                  itemBuilder: (_) => [
-                    PopupMenuItem(
-                      value: 'block',
-                      child: Row(
-                        children: [
-                          Icon(
-                            iBlockedTarget ? Icons.lock_open : Icons.block,
-                            color: iBlockedTarget ? Colors.teal : Colors.red,
-                            size: 20,
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            iBlockedTarget ? 'إلغاء حظر المستخدم' : 'حظر المستخدم',
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-            body: ChatRoomView(
-              collectionPath: 'private_chats/$roomId/messages',
-              title: targetName,
-              isPrivate: true,
-              recipientUid: targetUid,
-              soundEnabled: soundEnabled,
-              iBlockedOther: iBlockedTarget,
-              otherBlockedMe: targetBlockedMe,
-              otherAllowsPrivate: allowsPrivate,
-              onToggleBlock: () => _toggleBlockUser(targetUid, iBlockedTarget),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  void _showUserQuickActions({
-    required BuildContext context,
-    required String currentUid,
-    required String targetUid,
-    required Map<String, dynamic> myData,
-  }) async {
-    if (targetUid == currentUid) return;
-
-    final doc = await FirebaseFirestore.instance
-        .collection('users')
-        .doc(targetUid)
-        .get();
-    if (!context.mounted) return;
-
-    final targetData = doc.data() ?? {};
-    final targetName =
-        (targetData['username'] as String?)?.trim().isNotEmpty == true
-            ? targetData['username'] as String
-            : (targetData['email'] as String? ?? 'مستخدم');
-    final avatarUrl = targetData['avatarUrl'] as String? ?? '';
-    final bio = targetData['bio'] as String? ?? 'عضو في نديم';
-    final isBlocked =
-        List<String>.from(myData['blockedUsers'] ?? []).contains(targetUid);
-
-    showModalBottomSheet(
-      context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (_) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  CircleAvatar(
-                    radius: 24,
-                    backgroundColor: const Color(0xFF008080),
-                    backgroundImage:
-                        avatarUrl.isNotEmpty ? NetworkImage(avatarUrl) : null,
-                    child: avatarUrl.isEmpty
-                        ? Text(
-                            targetName.isNotEmpty
-                                ? targetName[0].toUpperCase()
-                                : 'ن',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 18,
-                            ),
-                          )
-                        : null,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          targetName,
-                          style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        Text(
-                          bio,
-                          style: const TextStyle(color: Colors.black54),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              ListTile(
-                leading: const Icon(
-                  Icons.chat_bubble_outline,
-                  color: Color(0xFF008080),
-                ),
-                title: const Text('مراسلة خاصة'),
-                onTap: () {
-                  Navigator.pop(context);
-                  _openPrivateChat(
-                    context: context,
-                    currentUid: currentUid,
-                    targetUid: targetUid,
-                    targetName: targetName,
-                    myData: myData,
-                    targetData: targetData,
-                  );
-                },
-              ),
-              ListTile(
-                leading: Icon(
-                  isBlocked ? Icons.lock_open : Icons.block,
-                  color: isBlocked ? Colors.teal : Colors.red,
-                ),
-                title: Text(isBlocked ? 'إلغاء حظر هذا الشخص' : 'حظر هذا الشخص'),
-                onTap: () async {
-                  Navigator.pop(context);
-                  await _toggleBlockUser(targetUid, isBlocked);
-                },
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final currentUser = FirebaseAuth.instance.currentUser!;
-
-    return StreamBuilder<DocumentSnapshot>(
-      stream: FirebaseFirestore.instance
-          .collection('users')
-          .doc(currentUser.uid)
-          .snapshots(),
-      builder: (context, mySnapshot) {
-        final myData = mySnapshot.data?.data() as Map<String, dynamic>? ??
-            <String, dynamic>{};
-        final blockedUsers = List<String>.from(myData['blockedUsers'] ?? []);
-        _soundEnabled = myData['soundEnabled'] as bool? ?? true;
-        _privateNotifEnabled = myData['privateNotifEnabled'] as bool? ?? true;
-        final publicNotifEnabled = myData['publicNotifEnabled'] as bool? ?? true;
-        final myName = (myData['username'] as String?)?.trim().isNotEmpty == true
-            ? myData['username'] as String
-            : (currentUser.email ?? 'مستخدم');
-        final myAvatar = myData['avatarUrl'] as String? ?? '';
-
-        return DefaultTabController(
-          length: 3,
-          child: Scaffold(
-            appBar: AppBar(
-              title: Row(
-                children: [
-                  GestureDetector(
-                    onTap: () => _openSettings(
-                      context: context,
-                      uid: currentUser.uid,
-                      email: currentUser.email ?? '',
-                    ),
-                    child: CircleAvatar(
-                      radius: 19,
-                      backgroundColor: Colors.white24,
-                      backgroundImage:
-                          myAvatar.isNotEmpty ? NetworkImage(myAvatar) : null,
-                      child: myAvatar.isEmpty
-                          ? Text(
-                              myName.isNotEmpty
-                                  ? myName[0].toUpperCase()
-                                  : 'ن',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            )
-                          : null,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  const Text(
-                    'نديم',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 20),
-                  ),
-                ],
-              ),
-              actions: [
-                IconButton(
-                  icon: const Icon(Icons.settings),
-                  tooltip: 'الإعدادات والبروفايل',
-                  onPressed: () => _openSettings(
-                    context: context,
-                    uid: currentUser.uid,
-                    email: currentUser.email ?? '',
-                  ),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.logout),
-                  tooltip: 'تسجيل الخروج',
-                  onPressed: () async {
-                    await _setOnlineStatus(false);
-                    await FirebaseAuth.instance.signOut();
-                  },
-                ),
-              ],
-              bottom: TabBar(
-                indicatorColor: Colors.white,
-                labelColor: Colors.white,
-                unselectedLabelColor: Colors.white70,
-                tabs: [
-                  const Tab(icon: Icon(Icons.dynamic_feed), text: 'المنشورات'),
-                  const Tab(icon: Icon(Icons.chat), text: 'الدردشات'),
-                  Tab(
-                    child: StreamBuilder<QuerySnapshot>(
-                      stream: FirebaseFirestore.instance
-                          .collection('users')
-                          .doc(currentUser.uid)
-                          .collection('notifications')
-                          .where('isRead', isEqualTo: false)
-                          .snapshots(),
-                      builder: (context, notifSnap) {
-                        final unread = notifSnap.data?.docs.length ?? 0;
-                        return Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Icon(Icons.notifications_outlined, size: 20),
-                            const SizedBox(width: 4),
-                            const Text('الإشعارات'),
-                            if (unread > 0) ...[
-                              const SizedBox(width: 4),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 5,
-                                  vertical: 1,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Colors.red,
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: Text(
-                                  unread > 9 ? '+9' : '$unread',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ],
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            body: TabBarView(
-              children: [
-                FeedAndStoriesTab(
-                  currentUid: currentUser.uid,
-                  myName: myName,
-                  myAvatar: myAvatar,
-                  blockedUsers: blockedUsers,
-                  soundEnabled: _soundEnabled,
-                  onUserTap: (targetUid) => _showUserQuickActions(
-                    context: context,
-                    currentUid: currentUser.uid,
-                    targetUid: targetUid,
-                    myData: myData,
-                  ),
-                ),
-                ChatsSectionTab(
-                  currentUid: currentUser.uid,
-                  myData: myData,
-                  blockedUsers: blockedUsers,
-                  soundEnabled: _soundEnabled && publicNotifEnabled,
-                  searchController: _searchController,
-                  searchQuery: _searchQuery,
-                  onOpenPrivateChat: (targetUid, targetName, targetData) =>
-                      _openPrivateChat(
-                    context: context,
-                    currentUid: currentUser.uid,
-                    targetUid: targetUid,
-                    targetName: targetName,
-                    myData: myData,
-                    targetData: targetData,
-                  ),
-                  onSenderTap: (senderUid) => _showUserQuickActions(
-                    context: context,
-                    currentUid: currentUser.uid,
-                    targetUid: senderUid,
-                    myData: myData,
-                  ),
-                ),
-                NotificationsScreen(
-                  currentUid: currentUser.uid,
-                  myData: myData,
-                  onOpenChat: (targetUid, targetName, targetData) =>
-                      _openPrivateChat(
-                    context: context,
-                    currentUid: currentUser.uid,
-                    targetUid: targetUid,
-                    targetName: targetName,
-                    myData: myData,
-                    targetData: targetData,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-class ChatsSectionTab extends StatelessWidget {
-  final String currentUid;
-  final Map<String, dynamic> myData;
-  final List<String> blockedUsers;
-  final bool soundEnabled;
-  final TextEditingController searchController;
-  final String searchQuery;
-  final void Function(
-    String targetUid,
-    String targetName,
-    Map<String, dynamic> targetData,
-  ) onOpenPrivateChat;
-  final void Function(String senderUid) onSenderTap;
-
-  
+  void _openPrivate
