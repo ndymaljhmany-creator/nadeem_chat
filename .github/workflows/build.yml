@@ -25,6 +25,31 @@ jobs:
           flutter-version: "3.24.5"
           channel: stable
 
+      - name: Refresh Android project structure
+        run: |
+          mkdir -p /tmp/flutter_backup
+          cp pubspec.yaml /tmp/flutter_backup/pubspec.yaml
+          mkdir -p /tmp/flutter_backup/lib
+          cp -r lib/. /tmp/flutter_backup/lib/
+          if [ -f android/app/google-services.json ]; then
+            cp android/app/google-services.json /tmp/flutter_backup/google-services.json
+          fi
+
+          rm -rf android
+          flutter create --org com.nadeemchat --project-name nadeem_chat .
+
+          cp /tmp/flutter_backup/pubspec.yaml pubspec.yaml
+          rm -rf lib && mkdir -p lib
+          cp -r /tmp/flutter_backup/lib/. lib/
+
+          if [ -f /tmp/flutter_backup/google-services.json ]; then
+            mkdir -p android/app
+            cp /tmp/flutter_backup/google-services.json android/app/google-services.json
+          fi
+
+          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 23/g' android/app/build.gradle || true
+          sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 23/g' android/app/build.gradle || true
+
       - name: Install dependencies
         run: flutter pub get
 
@@ -42,4 +67,3 @@ jobs:
         with:
           name: nadeem-chat-apk
           path: build/app/outputs/flutter-apk/app-release.apk
-          
