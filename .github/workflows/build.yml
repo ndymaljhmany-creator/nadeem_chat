@@ -51,21 +51,15 @@ jobs:
           sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 23/g' android/app/build.gradle 2>/dev/null || true
 
           if [ -f android/build.gradle ]; then
-            cat << 'EOF' >> android/build.gradle
-
-buildscript {
-    repositories {
-        google()
-        mavenCentral()
-    }
-    dependencies {
-        classpath 'com.google.gms:google-services:4.4.2'
-    }
-}
-EOF
+            echo "" >> android/build.gradle
+            echo "buildscript {" >> android/build.gradle
+            echo "    repositories { google(); mavenCentral() }" >> android/build.gradle
+            echo "    dependencies { classpath 'com.google.gms:google-services:4.4.2' }" >> android/build.gradle
+            echo "}" >> android/build.gradle
           fi
 
           if [ -f android/app/build.gradle ]; then
+            echo "" >> android/app/build.gradle
             echo "apply plugin: 'com.google.gms.google-services'" >> android/app/build.gradle
           fi
 
