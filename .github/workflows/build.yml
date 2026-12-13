@@ -50,20 +50,23 @@ jobs:
           sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 23/g' android/app/build.gradle android/app/build.gradle.kts 2>/dev/null || true
           sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 23/g' android/app/build.gradle 2>/dev/null || true
 
-          if [ -f android/build.gradle ] && ! grep -q "com.google.gms.google-services" android/build.gradle; then
-            sed -i "/plugins {/a\\    id 'com.google.gms.google-services' version '4.4.2' apply false" android/build.gradle
+          if [ -f android/build.gradle ]; then
+            cat << 'EOF' >> android/build.gradle
+
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.google.gms:google-services:4.4.2'
+    }
+}
+EOF
           fi
 
-          if [ -f android/app/build.gradle ] && ! grep -q "com.google.gms.google-services" android/app/build.gradle; then
-            sed -i "/plugins {/a\\    id 'com.google.gms.google-services'" android/app/build.gradle
-          fi
-
-          if [ -f android/build.gradle.kts ] && ! grep -q "com.google.gms.google-services" android/build.gradle.kts; then
-            sed -i '/plugins {/a\    id("com.google.gms.google-services") version "4.4.2" apply false' android/build.gradle.kts
-          fi
-
-          if [ -f android/app/build.gradle.kts ] && ! grep -q "com.google.gms.google-services" android/app/build.gradle.kts; then
-            sed -i '/plugins {/a\    id("com.google.gms.google-services")' android/app/build.gradle.kts
+          if [ -f android/app/build.gradle ]; then
+            echo "apply plugin: 'com.google.gms.google-services'" >> android/app/build.gradle
           fi
 
       - name: Install dependencies
