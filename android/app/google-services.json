@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "465308298196",
+    "project_id": "nadeem-chat-4b96b",
+    "storage_bucket": "nadeem-chat-4b96b.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:465308298196:android:5d26a47b4f2d965a624441",
+        "android_client_info": {
+          "package_name": "com.nadeem.chat"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyC9j0px63gI_5isI9hRt2nfqfTBCkN_2XM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
