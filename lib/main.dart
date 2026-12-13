@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -193,6 +195,9 @@ class _LoginScreenState extends State<LoginScreen> {
           'bio': 'مرحباً بك في نديم شات',
           'showOnlineStatus': true,
           'allowPrivateMessages': true,
+          'soundEnabled': true,
+          'publicNotifEnabled': true,
+          'privateNotifEnabled': true,
           'isOnline': true,
           'blockedUsers': <String>[],
           'createdAt': FieldValue.serverTimestamp(),
@@ -328,6 +333,17 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 }
 
+class NotificationSoundHelper {
+  static Future<void> playIncomingAlert() async {
+    await SystemSound.play(SystemSoundType.alert);
+    await HapticFeedback.lightImpact();
+  }
+
+  static Future<void> playSendTick() async {
+    await SystemSound.play(SystemSoundType.click);
+  }
+}
+
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
@@ -338,12 +354,18 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final _searchController = TextEditingController();
   String _searchQuery = '';
+  StreamSubscription<QuerySnapshot>? _notifSub;
+  bool _initialNotifLoaded = false;
+  int _lastUnreadCount = 0;
+  bool _soundEnabled = true;
+  bool _privateNotifEnabled = true;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _setOnlineStatus(true);
+    _listenForIncomingNotifications();
     _searchController.addListener(() {
       setState(() => _searchQuery = _searchController.text.trim().toLowerCase());
     });
@@ -352,8 +374,36 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _notifSub?.cancel();
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _listenForIncomingNotifications() {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+
+    _notifSub = FirebaseFirestore.instance
+        .collection('users')
+        .doc(user.uid)
+        .collection('notifications')
+        .where('isRead', isEqualTo: false)
+        .snapshots()
+        .listen((snap) async {
+      final unreadCount = snap.docs.length;
+      if (!_initialNotifLoaded) {
+        _initialNotifLoaded = true;
+        _lastUnreadCount = unreadCount;
+        return;
+      }
+
+      if (unreadCount > _lastUnreadCount &&
+          _soundEnabled &&
+          _privateNotifEnabled) {
+        await NotificationSoundHelper.playIncomingAlert();
+      }
+      _lastUnreadCount = unreadCount;
+    });
   }
 
   @override
@@ -419,6 +469,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final iBlockedTarget = myBlocked.contains(targetUid);
     final targetBlockedMe = targetBlocked.contains(currentUid);
     final allowsPrivate = targetData['allowPrivateMessages'] as bool? ?? true;
+    final soundEnabled = myData['soundEnabled'] as bool? ?? true;
 
     final roomId = _chatRoomId(currentUid, targetUid);
 
@@ -464,6 +515,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               collectionPath: 'private_chats/$roomId/messages',
               title: targetName,
               isPrivate: true,
+              recipientUid: targetUid,
+              soundEnabled: soundEnabled,
               iBlockedOther: iBlockedTarget,
               otherBlockedMe: targetBlockedMe,
               otherAllowsPrivate: allowsPrivate,
@@ -490,9 +543,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!context.mounted) return;
 
     final targetData = doc.data() ?? {};
-    final targetName = (targetData['username'] as String?)?.trim().isNotEmpty == true
-        ? targetData['username'] as String
-        : (targetData['email'] as String? ?? 'مستخدم');
+    final targetName =
+        (targetData['username'] as String?)?.trim().isNotEmpty == true
+            ? targetData['username'] as String
+            : (targetData['email'] as String? ?? 'مستخدم');
     final bio = targetData['bio'] as String? ?? 'عضو في نديم شات';
     final isBlocked =
         List<String>.from(myData['blockedUsers'] ?? []).contains(targetUid);
@@ -543,7 +597,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ),
               const SizedBox(height: 18),
               ListTile(
-                leading: const Icon(Icons.chat_bubble_outline, color: Color(0xFF008080)),
+                leading: const Icon(
+                  Icons.chat_bubble_outline,
+                  color: Color(0xFF008080),
+                ),
                 title: const Text('مراسلة خاصة'),
                 onTap: () {
                   Navigator.pop(context);
@@ -585,9 +642,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           .doc(currentUser.uid)
           .snapshots(),
       builder: (context, mySnapshot) {
-        final myData =
-            mySnapshot.data?.data() as Map<String, dynamic>? ?? <String, dynamic>{};
+        final myData = mySnapshot.data?.data() as Map<String, dynamic>? ??
+            <String, dynamic>{};
         final blockedUsers = List<String>.from(myData['blockedUsers'] ?? []);
+        _soundEnabled = myData['soundEnabled'] as bool? ?? true;
+        _privateNotifEnabled = myData['privateNotifEnabled'] as bool? ?? true;
+        final publicNotifEnabled = myData['publicNotifEnabled'] as bool? ?? true;
 
         return DefaultTabController(
           length: 2,
@@ -595,6 +655,73 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             appBar: AppBar(
               title: const Text('نديم شات'),
               actions: [
+                StreamBuilder<QuerySnapshot>(
+                  stream: FirebaseFirestore.instance
+                      .collection('users')
+                      .doc(currentUser.uid)
+                      .collection('notifications')
+                      .where('isRead', isEqualTo: false)
+                      .snapshots(),
+                  builder: (context, notifSnap) {
+                    final unread = notifSnap.data?.docs.length ?? 0;
+                    return Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.notifications_outlined),
+                          tooltip: 'الإشعارات',
+                          onPressed: () {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => Directionality(
+                                  textDirection: TextDirection.rtl,
+                                  child: NotificationsScreen(
+                                    currentUid: currentUser.uid,
+                                    myData: myData,
+                                    onOpenChat: (targetUid, targetName, targetData) {
+                                      _openPrivateChat(
+                                        context: context,
+                                        currentUid: currentUser.uid,
+                                        targetUid: targetUid,
+                                        targetName: targetName,
+                                        myData: myData,
+                                        targetData: targetData,
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                        if (unread > 0)
+                          Positioned(
+                            top: 8,
+                            right: 8,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.red,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                unread > 9 ? '+9' : '$unread',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    );
+                  },
+                ),
                 IconButton(
                   icon: const Icon(Icons.settings),
                   tooltip: 'الإعدادات والخصوصية',
@@ -638,6 +765,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   collectionPath: 'public_messages',
                   title: 'غرفة الوطن العربي العامة',
                   blockedUsers: blockedUsers,
+                  soundEnabled: _soundEnabled && publicNotifEnabled,
                   onSenderTap: (senderUid) => _showUserQuickActions(
                     context: context,
                     currentUid: currentUser.uid,
@@ -684,19 +812,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           final users = snapshot.data!.docs
                               .where((doc) => doc.id != currentUser.uid)
                               .where((doc) {
-                                final data =
-                                    doc.data() as Map<String, dynamic>? ?? {};
-                                if (_searchQuery.isEmpty) return true;
-                                final uname =
-                                    (data['username'] as String? ?? '')
-                                        .toLowerCase();
-                                final uemail =
-                                    (data['email'] as String? ?? '')
-                                        .toLowerCase();
-                                return uname.contains(_searchQuery) ||
-                                    uemail.contains(_searchQuery);
-                              })
-                              .toList();
+                            final data =
+                                doc.data() as Map<String, dynamic>? ?? {};
+                            if (_searchQuery.isEmpty) return true;
+                            final uname =
+                                (data['username'] as String? ?? '').toLowerCase();
+                            final uemail =
+                                (data['email'] as String? ?? '').toLowerCase();
+                            return uname.contains(_searchQuery) ||
+                                uemail.contains(_searchQuery);
+                          }).toList();
 
                           if (users.isEmpty) {
                             return const Center(
@@ -719,12 +844,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                           true
                                       ? data['username'] as String
                                       : (data['email'] as String? ?? 'مستخدم');
-                              final bio =
-                                  data['bio'] as String? ?? 'اضغط لبدء محادثة خاصة';
+                              final bio = data['bio'] as String? ??
+                                  'اضغط لبدء محادثة خاصة';
                               final showOnline =
                                   data['showOnlineStatus'] as bool? ?? true;
-                              final isOnline =
-                                  showOnline && (data['isOnline'] as bool? ?? false);
+                              final isOnline = showOnline &&
+                                  (data['isOnline'] as bool? ?? false);
                               final isBlocked = blockedUsers.contains(doc.id);
 
                               return ListTile(
@@ -802,6 +927,161 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 }
 
+class NotificationsScreen extends StatelessWidget {
+  final String currentUid;
+  final Map<String, dynamic> myData;
+  final void Function(
+    String targetUid,
+    String targetName,
+    Map<String, dynamic> targetData,
+  ) onOpenChat;
+
+  const NotificationsScreen({
+    super.key,
+    required this.currentUid,
+    required this.myData,
+    required this.onOpenChat,
+  });
+
+  Future<void> _markAllAsRead() async {
+    final snap = await FirebaseFirestore.instance
+        .collection('users')
+        .doc(currentUid)
+        .collection('notifications')
+        .where('isRead', isEqualTo: false)
+        .get();
+
+    for (final doc in snap.docs) {
+      await doc.reference.update({'isRead': true});
+    }
+  }
+
+  Future<void> _clearAll() async {
+    final snap = await FirebaseFirestore.instance
+        .collection('users')
+        .doc(currentUid)
+        .collection('notifications')
+        .get();
+
+    for (final doc in snap.docs) {
+      await doc.reference.delete();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('الإشعارات'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.done_all),
+            tooltip: 'تحديد الكل كمقروء',
+            onPressed: _markAllAsRead,
+          ),
+          IconButton(
+            icon: const Icon(Icons.delete_sweep_outlined),
+            tooltip: 'مسح الإشعارات',
+            onPressed: _clearAll,
+          ),
+        ],
+      ),
+      body: StreamBuilder<QuerySnapshot>(
+        stream: FirebaseFirestore.instance
+            .collection('users')
+            .doc(currentUid)
+            .collection('notifications')
+            .orderBy('timestamp', descending: true)
+            .snapshots(),
+        builder: (context, snapshot) {
+          if (!snapshot.hasData) {
+            return const Center(child: CircularProgressIndicator());
+          }
+
+          final docs = snapshot.data!.docs;
+          if (docs.isEmpty) {
+            return const Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.notifications_none,
+                    size: 56,
+                    color: Colors.black38,
+                  ),
+                  SizedBox(height: 8),
+                  Text(
+                    'لا توجد إشعارات حالياً.',
+                    style: TextStyle(color: Colors.black54),
+                  ),
+                ],
+              ),
+            );
+          }
+
+          return ListView.separated(
+            itemCount: docs.length,
+            separatorBuilder: (_, __) => const Divider(height: 1),
+            itemBuilder: (context, index) {
+              final doc = docs[index];
+              final data = doc.data() as Map<String, dynamic>;
+              final isRead = data['isRead'] as bool? ?? false;
+              final title = data['title'] as String? ?? 'إشعار جديد';
+              final body = data['body'] as String? ?? '';
+              final senderId = data['senderId'] as String? ?? '';
+              final senderName = data['senderName'] as String? ?? 'مستخدم';
+
+              return ListTile(
+                tileColor: isRead ? null : const Color(0xFFE0F7F7),
+                leading: CircleAvatar(
+                  backgroundColor:
+                      isRead ? Colors.teal.shade200 : const Color(0xFF008080),
+                  child: const Icon(
+                    Icons.chat_bubble_outline,
+                    color: Colors.white,
+                    size: 18,
+                  ),
+                ),
+                title: Text(
+                  title,
+                  style: TextStyle(
+                    fontWeight: isRead ? FontWeight.normal : FontWeight.bold,
+                  ),
+                ),
+                subtitle: Text(
+                  body,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: isRead
+                    ? null
+                    : const Icon(Icons.circle, size: 10, color: Colors.teal),
+                onTap: () async {
+                  await doc.reference.update({'isRead': true});
+                  if (senderId.isNotEmpty) {
+                    final userDoc = await FirebaseFirestore.instance
+                        .collection('users')
+                        .doc(senderId)
+                        .get();
+                    if (context.mounted) {
+                      Navigator.pop(context);
+                      onOpenChat(
+                        senderId,
+                        senderName,
+                        userDoc.data() ?? <String, dynamic>{},
+                      );
+                    }
+                  }
+                },
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+}
+
 class SettingsScreen extends StatefulWidget {
   final String uid;
   final String email;
@@ -823,6 +1103,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _saving = false;
   bool _showOnlineStatus = true;
   bool _allowPrivateMessages = true;
+  bool _soundEnabled = true;
+  bool _publicNotifEnabled = true;
+  bool _privateNotifEnabled = true;
   List<String> _blockedUsers = [];
 
   @override
@@ -870,13 +1153,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
         'bio': newBio.isEmpty ? 'مرحباً بك في نديم شات' : newBio,
         'showOnlineStatus': _showOnlineStatus,
         'allowPrivateMessages': _allowPrivateMessages,
+        'soundEnabled': _soundEnabled,
+        'publicNotifEnabled': _publicNotifEnabled,
+        'privateNotifEnabled': _privateNotifEnabled,
       }, SetOptions(merge: true));
 
       await FirebaseAuth.instance.currentUser?.updateDisplayName(newName);
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('تم حفظ الإعدادات والخصوصية بنجاح.')),
+          const SnackBar(
+            content: Text('تم حفظ الإعدادات والأصوات والخصوصية بنجاح.'),
+          ),
         );
       }
     } finally {
@@ -944,8 +1232,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             return const Center(child: CircularProgressIndicator());
           }
 
-          final data =
-              snapshot.data!.data() as Map<String, dynamic>? ?? <String, dynamic>{};
+          final data = snapshot.data!.data() as Map<String, dynamic>? ??
+              <String, dynamic>{};
 
           if (!_loadedInitial) {
             _nameController.text =
@@ -955,6 +1243,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _showOnlineStatus = data['showOnlineStatus'] as bool? ?? true;
             _allowPrivateMessages =
                 data['allowPrivateMessages'] as bool? ?? true;
+            _soundEnabled = data['soundEnabled'] as bool? ?? true;
+            _publicNotifEnabled = data['publicNotifEnabled'] as bool? ?? true;
+            _privateNotifEnabled = data['privateNotifEnabled'] as bool? ?? true;
             _loadedInitial = true;
           }
 
@@ -993,11 +1284,54 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const SizedBox(height: 12),
               ListTile(
                 contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.verified_user, color: Color(0xFF008080)),
+                leading:
+                    const Icon(Icons.verified_user, color: Color(0xFF008080)),
                 title: const Text('البريد الإلكتروني المرتبط بالحساب'),
                 subtitle: Text(
                   '${widget.email} • غير قابل للربط بأكثر من حساب',
                 ),
+              ),
+              const Divider(height: 28),
+              const Text(
+                'الأصوات والإشعارات',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFF006666),
+                ),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('أصوات الإشعارات والرسائل'),
+                subtitle: const Text('تشغيل نغمة تنبيه عند وصول أو إرسال رسالة'),
+                value: _soundEnabled,
+                onChanged: (val) async {
+                  setState(() => _soundEnabled = val);
+                  if (val) {
+                    await NotificationSoundHelper.playIncomingAlert();
+                  }
+                },
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.volume_up, color: Color(0xFF008080)),
+                title: const Text('تجربة صوت الإشعار'),
+                subtitle: const Text('اضغط لسماع نغمة تنبيه الرسائل'),
+                onTap: () => NotificationSoundHelper.playIncomingAlert(),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('إشعارات المحادثات الخاصة'),
+                subtitle: const Text('تنبيه فوري عند وصول رسالة خاصة جديدة'),
+                value: _privateNotifEnabled,
+                onChanged: (val) => setState(() => _privateNotifEnabled = val),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('إشعارات الدردشة العامة'),
+                subtitle: const Text('صوت تنبيه للرسائل الجديدة في الغرفة العامة'),
+                value: _publicNotifEnabled,
+                onChanged: (val) => setState(() => _publicNotifEnabled = val),
               ),
               const Divider(height: 28),
               const Text(
@@ -1112,6 +1446,8 @@ class ChatRoomView extends StatefulWidget {
   final String collectionPath;
   final String title;
   final bool isPrivate;
+  final String? recipientUid;
+  final bool soundEnabled;
   final List<String> blockedUsers;
   final bool iBlockedOther;
   final bool otherBlockedMe;
@@ -1124,6 +1460,8 @@ class ChatRoomView extends StatefulWidget {
     required this.collectionPath,
     required this.title,
     this.isPrivate = false,
+    this.recipientUid,
+    this.soundEnabled = true,
     this.blockedUsers = const [],
     this.iBlockedOther = false,
     this.otherBlockedMe = false,
@@ -1138,6 +1476,7 @@ class ChatRoomView extends StatefulWidget {
 
 class _ChatRoomViewState extends State<ChatRoomView> {
   final _msgController = TextEditingController();
+  String? _lastSeenDocId;
 
   @override
   void dispose() {
@@ -1173,16 +1512,21 @@ class _ChatRoomViewState extends State<ChatRoomView> {
     final user = FirebaseAuth.instance.currentUser!;
     _msgController.clear();
 
+    if (widget.soundEnabled) {
+      await NotificationSoundHelper.playSendTick();
+    }
+
     final userDoc = await FirebaseFirestore.instance
         .collection('users')
         .doc(user.uid)
         .get();
     final userData = userDoc.data() ?? {};
-    final senderName = (userData['username'] as String?)?.trim().isNotEmpty == true
-        ? userData['username'] as String
-        : (user.displayName?.trim().isNotEmpty == true
-            ? user.displayName!
-            : (user.email ?? 'مستخدم'));
+    final senderName =
+        (userData['username'] as String?)?.trim().isNotEmpty == true
+            ? userData['username'] as String
+            : (user.displayName?.trim().isNotEmpty == true
+                ? user.displayName!
+                : (user.email ?? 'مستخدم'));
 
     await FirebaseFirestore.instance.collection(widget.collectionPath).add({
       'text': text,
@@ -1191,6 +1535,23 @@ class _ChatRoomViewState extends State<ChatRoomView> {
       'senderEmail': user.email ?? 'مستخدم',
       'timestamp': FieldValue.serverTimestamp(),
     });
+
+    if (widget.isPrivate &&
+        widget.recipientUid != null &&
+        widget.recipientUid != user.uid) {
+      await FirebaseFirestore.instance
+          .collection('users')
+          .doc(widget.recipientUid)
+          .collection('notifications')
+          .add({
+        'title': 'رسالة خاصة من $senderName',
+        'body': text,
+        'senderId': user.uid,
+        'senderName': senderName,
+        'isRead': false,
+        'timestamp': FieldValue.serverTimestamp(),
+      });
+    }
   }
 
   @override
@@ -1212,11 +1573,25 @@ class _ChatRoomViewState extends State<ChatRoomView> {
               final docs = snapshot.data!.docs.where((d) {
                 final data = d.data() as Map<String, dynamic>;
                 final senderId = data['senderId'] as String? ?? '';
-                if (!widget.isPrivate && widget.blockedUsers.contains(senderId)) {
+                if (!widget.isPrivate &&
+                    widget.blockedUsers.contains(senderId)) {
                   return false;
                 }
                 return true;
               }).toList();
+
+              if (docs.isNotEmpty) {
+                final newest = docs.first;
+                final newestData = newest.data() as Map<String, dynamic>;
+                final newestSender = newestData['senderId'] as String? ?? '';
+                if (_lastSeenDocId != null &&
+                    _lastSeenDocId != newest.id &&
+                    newestSender != currentUid &&
+                    widget.soundEnabled) {
+                  NotificationSoundHelper.playIncomingAlert();
+                }
+                _lastSeenDocId = newest.id;
+              }
 
               return ListView.builder(
                 reverse: true,
@@ -1226,10 +1601,10 @@ class _ChatRoomViewState extends State<ChatRoomView> {
                   final data = docs[index].data() as Map<String, dynamic>;
                   final senderId = data['senderId'] as String? ?? '';
                   final isMe = senderId == currentUid;
-                  final label = (data['senderName'] as String?)?.trim().isNotEmpty ==
-                          true
-                      ? data['senderName'] as String
-                      : (data['senderEmail'] as String? ?? '');
+                  final label =
+                      (data['senderName'] as String?)?.trim().isNotEmpty == true
+                          ? data['senderName'] as String
+                          : (data['senderEmail'] as String? ?? '');
 
                   return Align(
                     alignment:
@@ -1251,9 +1626,10 @@ class _ChatRoomViewState extends State<ChatRoomView> {
                         children: [
                           if (!isMe)
                             GestureDetector(
-                              onTap: widget.onSenderTap == null || senderId.isEmpty
-                                  ? null
-                                  : () => widget.onSenderTap!(senderId),
+                              onTap:
+                                  widget.onSenderTap == null || senderId.isEmpty
+                                      ? null
+                                      : () => widget.onSenderTap!(senderId),
                               child: Text(
                                 label,
                                 style: const TextStyle(
