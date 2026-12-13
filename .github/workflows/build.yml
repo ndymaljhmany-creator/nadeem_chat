@@ -49,7 +49,7 @@ jobs:
         working-directory: /tmp/flutter_build
         run: |
           set -o pipefail
-          flutter build apk --release --stacktrace 2>&1 | tee /tmp/build.log || {
+          flutter build apk --release 2>&1 | tee /tmp/build.log || {
             echo "=== FAILURE SUMMARY (LAST 120 LINES) ==="
             tail -n 120 /tmp/build.log
             exit 1
