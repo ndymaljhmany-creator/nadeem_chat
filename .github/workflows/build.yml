@@ -36,7 +36,7 @@ jobs:
           fi
 
           rm -rf android
-          flutter create --org com.nadeemchat --project-name nadeem_chat .
+          flutter create --org com.nadeem --project-name chat .
 
           cp /tmp/flutter_backup/pubspec.yaml pubspec.yaml
           rm -rf lib && mkdir -p lib
@@ -47,8 +47,52 @@ jobs:
             cp /tmp/flutter_backup/google-services.json android/app/google-services.json
           fi
 
-          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 23/g' android/app/build.gradle || true
-          sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 23/g' android/app/build.gradle || true
+          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 23/g' android/app/build.gradle android/app/build.gradle.kts 2>/dev/null || true
+          sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 23/g' android/app/build.gradle 2>/dev/null || true
+
+          if [ -f android/build.gradle ]; then
+            python3 -c '
+p = "android/build.gradle"
+s = open(p).read()
+plugin_line = "    id '\''com.google.gms.google-services'\'' version '\''4.4.2'\'' apply false\n"
+if "com.google.gms.google-services" not in s and "plugins {" in s:
+    s = s.replace("plugins {\n", "plugins {\n" + plugin_line, 1)
+open(p, "w").write(s)
+'
+          fi
+
+          if [ -f android/app/build.gradle ]; then
+            python3 -c '
+p = "android/app/build.gradle"
+s = open(p).read()
+apply_line = "    id '\''com.google.gms.google-services'\''\n"
+if "com.google.gms.google-services" not in s and "plugins {" in s:
+    s = s.replace("plugins {\n", "plugins {\n" + apply_line, 1)
+open(p, "w").write(s)
+'
+          fi
+
+          if [ -f android/build.gradle.kts ]; then
+            python3 -c '
+p = "android/build.gradle.kts"
+s = open(p).read()
+plugin_line = "    id(\"com.google.gms.google-services\") version \"4.4.2\" apply false\n"
+if "com.google.gms.google-services" not in s and "plugins {" in s:
+    s = s.replace("plugins {\n", "plugins {\n" + plugin_line, 1)
+open(p, "w").write(s)
+'
+          fi
+
+          if [ -f android/app/build.gradle.kts ]; then
+            python3 -c '
+p = "android/app/build.gradle.kts"
+s = open(p).read()
+apply_line = "    id(\"com.google.gms.google-services\")\n"
+if "com.google.gms.google-services" not in s and "plugins {" in s:
+    s = s.replace("plugins {\n", "plugins {\n" + apply_line, 1)
+open(p, "w").write(s)
+'
+          fi
 
       - name: Install dependencies
         run: flutter pub get
