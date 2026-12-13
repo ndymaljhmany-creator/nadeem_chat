@@ -5,12 +5,20 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await Firebase.initializeApp();
-  runApp(const NadeemChatApp());
+
+  String? initError;
+  try {
+    await Firebase.initializeApp().timeout(const Duration(seconds: 10));
+  } catch (e) {
+    initError = e.toString();
+  }
+
+  runApp(NadeemChatApp(initError: initError));
 }
 
 class NadeemChatApp extends StatelessWidget {
-  const NadeemChatApp({super.key});
+  final String? initError;
+  const NadeemChatApp({super.key, this.initError});
 
   @override
   Widget build(BuildContext context) {
@@ -20,7 +28,7 @@ class NadeemChatApp extends StatelessWidget {
       theme: ThemeData(
         useMaterial3: true,
         colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF008080), // اللون التركوازي الأساسي
+          seedColor: const Color(0xFF008080),
           primary: const Color(0xFF008080),
           secondary: const Color(0xFF20B2AA),
           surface: const Color(0xFFF0FAFA),
@@ -31,9 +39,40 @@ class NadeemChatApp extends StatelessWidget {
           centerTitle: true,
         ),
       ),
-      home: const Directionality(
+      home: Directionality(
         textDirection: TextDirection.rtl,
-        child: AuthGate(),
+        child: initError != null
+            ? InitErrorScreen(error: initError!)
+            : const AuthGate(),
+      ),
+    );
+  }
+}
+
+class InitErrorScreen extends StatelessWidget {
+  final String error;
+  const InitErrorScreen({super.key, required this.error});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.error_outline, size: 56, color: Colors.red),
+              const SizedBox(height: 12),
+              const Text(
+                'تعذر تهيئة Firebase',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 8),
+              Text(error, textAlign: TextAlign.center),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -238,12 +277,10 @@ class HomeScreen extends StatelessWidget {
         ),
         body: TabBarView(
           children: [
-            // تبويب الدردشة العامة
             const ChatRoomView(
               collectionPath: 'public_messages',
               title: 'غرفة الوطن العربي العامة',
             ),
-            // تبويب المستخدمين للمحادثات الخاصة
             StreamBuilder<QuerySnapshot>(
               stream: FirebaseFirestore.instance.collection('users').snapshots(),
               builder: (context, snapshot) {
