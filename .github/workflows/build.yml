@@ -43,25 +43,24 @@ jobs:
             cat << 'PYEOF' > /tmp/patch_gradle.py
           from pathlib import Path
 
-          settings_file = Path("/tmp/flutter_build/android/settings.gradle")
-          if settings_file.exists():
-              s_txt = settings_file.read_text()
-              plugin_decl = 'id "com.google.gms.google-services" version "4.4.2"'
-              if plugin_decl not in s_txt:
-                  if "plugins {" in s_txt:
-                      s_txt = s_txt.replace("plugins {", "plugins {\n    " + plugin_decl, 1)
-                  else:
-                      s_txt = s_txt + "\nplugins {\n    " + plugin_decl + "\n}\n"
-                  settings_file.write_text(s_txt)
+          root_gradle = Path("/tmp/flutter_build/android/build.gradle")
+          r_txt = root_gradle.read_text()
+          root_plugin = 'id "com.google.gms.google-services" version "4.4.2" apply false'
+          if root_plugin not in r_txt:
+              if "plugins {" in r_txt:
+                  r_txt = r_txt.replace("plugins {", "plugins {\n    " + root_plugin, 1)
+              else:
+                  r_txt = r_txt + "\nplugins {\n    " + root_plugin + "\n}\n"
+              root_gradle.write_text(r_txt)
 
           app_gradle = Path("/tmp/flutter_build/android/app/build.gradle")
           a_txt = app_gradle.read_text()
-          plugin_use = 'id "com.google.gms.google-services"'
-          if plugin_use not in a_txt:
+          app_plugin = 'id "com.google.gms.google-services"'
+          if app_plugin not in a_txt:
               if "plugins {" in a_txt:
-                  a_txt = a_txt.replace("plugins {", "plugins {\n    " + plugin_use, 1)
+                  a_txt = a_txt.replace("plugins {", "plugins {\n    " + app_plugin, 1)
               else:
-                  a_txt = a_txt + '\napply plugin: "com.google.gms.google-services"\n'
+                  a_txt = a_txt + "\nplugins {\n    " + app_plugin + "\n}\n"
               app_gradle.write_text(a_txt)
           PYEOF
             python3 /tmp/patch_gradle.py
