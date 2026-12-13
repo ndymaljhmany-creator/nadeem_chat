@@ -37,25 +37,25 @@ jobs:
           if [ -f android/app/google-services.json ]; then
             mkdir -p /tmp/flutter_build/android/app
             cp android/app/google-services.json /tmp/flutter_build/android/app/google-services.json
-            python3 -c '
-import pathlib
+            python3 - << 'EOF'
+          import pathlib
 
-root_gradle = pathlib.Path("/tmp/flutter_build/android/build.gradle")
-r_txt = root_gradle.read_text()
-cp_line = "classpath '\''com.google.gms:google-services:4.4.2'\''"
-if cp_line not in r_txt:
-    if "dependencies {" in r_txt:
-        r_txt = r_txt.replace("dependencies {", "dependencies {\n        " + cp_line, 1)
-    else:
-        r_txt = r_txt + "\nbuildscript {\n    dependencies {\n        " + cp_line + "\n    }\n}\n"
-    root_gradle.write_text(r_txt)
+          root_gradle = pathlib.Path("/tmp/flutter_build/android/build.gradle")
+          r_txt = root_gradle.read_text()
+          cp_line = "classpath 'com.google.gms:google-services:4.4.2'"
+          if cp_line not in r_txt:
+              if "dependencies {" in r_txt:
+                  r_txt = r_txt.replace("dependencies {", "dependencies {\n        " + cp_line, 1)
+              else:
+                  r_txt = r_txt + "\nbuildscript {\n    dependencies {\n        " + cp_line + "\n    }\n}\n"
+              root_gradle.write_text(r_txt)
 
-app_gradle = pathlib.Path("/tmp/flutter_build/android/app/build.gradle")
-a_txt = app_gradle.read_text()
-apply_line = "apply plugin: \"com.google.gms.google-services\""
-if apply_line not in a_txt:
-    app_gradle.write_text(a_txt + "\n" + apply_line + "\n")
-'
+          app_gradle = pathlib.Path("/tmp/flutter_build/android/app/build.gradle")
+          a_txt = app_gradle.read_text()
+          apply_line = 'apply plugin: "com.google.gms.google-services"'
+          if apply_line not in a_txt:
+              app_gradle.write_text(a_txt + "\n" + apply_line + "\n")
+          EOF
           fi
 
       - name: Install dependencies
