@@ -37,19 +37,20 @@ jobs:
           if [ -f android/app/google-services.json ]; then
             mkdir -p /tmp/flutter_build/android/app
             cp android/app/google-services.json /tmp/flutter_build/android/app/google-services.json
-            python3 -c '
+            cat << 'EOF' > /tmp/patch_firebase.py
 p = "/tmp/flutter_build/android/build.gradle"
-s = open(p).read()
+s = open(p, encoding="utf-8").read()
 if "com.google.gms:google-services" not in s:
-    s = s.replace("dependencies {", "dependencies {\n        classpath '\''com.google.gms:google-services:4.4.2'\''", 1)
-open(p, "w").write(s)
+    s = s.replace("dependencies {", "dependencies {\n        classpath 'com.google.gms:google-services:4.4.2'", 1)
+open(p, "w", encoding="utf-8").write(s)
 
 ap = "/tmp/flutter_build/android/app/build.gradle"
-a = open(ap).read()
+a = open(ap, encoding="utf-8").read()
 if "com.google.gms.google-services" not in a:
     a = a.replace("plugins {", "plugins {\n    id \"com.google.gms.google-services\"", 1)
-open(ap, "w").write(a)
-'
+open(ap, "w", encoding="utf-8").write(a)
+EOF
+            python3 /tmp/patch_firebase.py
           fi
 
       - name: Install dependencies
