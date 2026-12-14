@@ -10,6 +10,7 @@ import 'package:firebase_storage/firebase_storage.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:video_player/video_player.dart';
 import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:path_provider/path_provider.dart';
 
 void main() async {
@@ -22,6 +23,7 @@ void main() async {
     initError = e.toString();
   }
 
+  await LocalNotificationService.initialize();
   runApp(NadeemApp(initError: initError));
 }
 
@@ -361,8 +363,14 @@ class NotificationSoundHelper {
         await HapticFeedback.lightImpact();
         await SystemSound.play(SystemSoundType.alert);
       }
-    } catch (_) {
-      await SystemSound.play(SystemSoundType.alert);
+    } catch (error, stackTrace) {
+      debugPrint('Incoming sound playback failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      try {
+        await SystemSound.play(SystemSoundType.alert);
+      } catch (fallbackError) {
+        debugPrint('Fallback alert playback failed: $fallbackError');
+      }
     }
   }
 
@@ -370,7 +378,109 @@ class NotificationSoundHelper {
     try {
       await _player.stop();
       await SystemSound.play(SystemSoundType.click);
-    } catch (_) {}
+    } catch (error, stackTrace) {
+      debugPrint('Send sound playback failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
+  }
+}
+
+String _firebaseFailureMessage(Object error, String action) {
+  if (error is FirebaseException) {
+    if (error.code == 'permission-denied') {
+      return 'رفضت قواعد Firebase $action. تحقق من صلاحيات Firestore وFirebase Storage.';
+    }
+    if (error.code == 'unavailable' || error.code == 'deadline-exceeded') {
+      return 'تعذر $action بسبب الاتصال. تحقق من الإنترنت وحاول مجدداً.';
+    }
+    if (error.code == 'unauthenticated') {
+      return 'انتهت جلسة الدخول. سجّل الدخول مجدداً ثم أعد المحاولة.';
+    }
+    return 'تعذر $action (رمز الخطأ: ${error.code}).';
+  }
+  return 'تعذر $action بسبب خطأ غير متوقع. حاول مجدداً.';
+}
+
+class LocalNotificationService {
+  static final FlutterLocalNotificationsPlugin _plugin =
+      FlutterLocalNotificationsPlugin();
+  static const AndroidNotificationChannel _channel = AndroidNotificationChannel(
+    'nadeem_messages',
+    'الرسائل والإشعارات',
+    description: 'تنبيهات الرسائل والإشعارات الجديدة',
+    importance: Importance.high,
+    playSound: true,
+    enableVibration: true,
+  );
+  static const AndroidNotificationChannel _silentChannel =
+      AndroidNotificationChannel(
+    'nadeem_messages_silent',
+    'الرسائل والإشعارات بدون صوت',
+    description: 'تنبيهات الرسائل عند إيقاف الصوت',
+    importance: Importance.high,
+    playSound: false,
+    enableVibration: true,
+  );
+  static bool _initialized = false;
+
+  static Future<void> initialize() async {
+    try {
+      await _plugin.initialize(
+        const InitializationSettings(
+          android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+        ),
+      );
+      final android = _plugin.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
+      await android?.createNotificationChannel(_channel);
+      await android?.createNotificationChannel(_silentChannel);
+      _initialized = true;
+    } catch (error, stackTrace) {
+      debugPrint('Local notification initialization failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
+  }
+
+  static Future<bool> requestPermission() async {
+    if (!_initialized) await initialize();
+    try {
+      final android = _plugin.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
+      return await android?.requestNotificationsPermission() ?? false;
+    } catch (error, stackTrace) {
+      debugPrint('Notification permission request failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      return false;
+    }
+  }
+
+  static Future<void> show({
+    required int id,
+    required String title,
+    required String body,
+    bool playSound = true,
+  }) async {
+    if (!_initialized) return;
+    try {
+      await _plugin.show(
+        id,
+        title,
+        body,
+        NotificationDetails(
+          android: AndroidNotificationDetails(
+            playSound ? 'nadeem_messages' : 'nadeem_messages_silent',
+            'الرسائل والإشعارات',
+            channelDescription: 'تنبيهات الرسائل والإشعارات الجديدة',
+            importance: Importance.high,
+            priority: Priority.high,
+            playSound: playSound,
+          ),
+        ),
+      );
+    } catch (error, stackTrace) {
+      debugPrint('Displaying local notification failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
   }
 }
 
@@ -418,14 +528,25 @@ class MediaUploadHelper {
       if (await targetFile.exists()) return targetFile;
 
       final httpClient = HttpClient();
-      final request = await httpClient.getUrl(Uri.parse(url));
-      final response = await request.close();
-      if (response.statusCode == 200) {
+      try {
+        final request = await httpClient.getUrl(Uri.parse(url));
+        final response = await request.close();
+        if (response.statusCode != HttpStatus.ok) {
+          throw HttpException(
+            'Media download returned HTTP ${response.statusCode}.',
+            uri: Uri.parse(url),
+          );
+        }
         final bytes = await consolidateHttpClientResponseBytes(response);
         await targetFile.writeAsBytes(bytes);
         return targetFile;
+      } finally {
+        httpClient.close(force: true);
       }
-    } catch (_) {}
+    } catch (error, stackTrace) {
+      debugPrint('Automatic media save failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
     return null;
   }
 }
@@ -614,6 +735,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    unawaited(LocalNotificationService.requestPermission());
     _setOnlineStatus(true);
     _listenForIncomingNotifications();
     _searchController.addListener(() {
@@ -647,12 +769,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         return;
       }
 
+      final added = snap.docChanges
+          .where((change) => change.type == DocumentChangeType.added)
+          .toList();
       if (unreadCount > _lastUnreadCount &&
-          _soundEnabled &&
+          added.isNotEmpty &&
           _privateNotifEnabled) {
-        await NotificationSoundHelper.playIncomingAlert(tone: _notifTone);
+        final notification = added.last.doc.data() as Map<String, dynamic>;
+        await LocalNotificationService.show(
+          id: DateTime.now().microsecondsSinceEpoch % 2147483647,
+          title: notification['title'] as String? ?? 'إشعار جديد',
+          body: notification['body'] as String? ?? 'لديك تحديث جديد في نديم.',
+          playSound: _soundEnabled,
+        );
       }
       _lastUnreadCount = unreadCount;
+    }, onError: (Object error, StackTrace stackTrace) {
+      debugPrint('Notification listener failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
     });
   }
 
@@ -670,10 +804,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _setOnlineStatus(bool online) async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) return;
-    await FirebaseFirestore.instance.collection('users').doc(user.uid).set({
-      'isOnline': online,
-      'lastSeen': FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true));
+    try {
+      await FirebaseFirestore.instance.collection('users').doc(user.uid).set({
+        'isOnline': online,
+        'lastSeen': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+    } catch (error, stackTrace) {
+      debugPrint('Updating online status failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
   }
 
   String _chatRoomId(String uid1, String uid2) {
@@ -1396,6 +1535,7 @@ class _FeedAndStoriesTabState extends State<FeedAndStoriesTab> {
     final textController = TextEditingController();
     String mediaType = 'none';
     XFile? pickedFile;
+    String? validationMessage;
 
     await showModalBottomSheet(
       context: context,
@@ -1430,6 +1570,13 @@ class _FeedAndStoriesTabState extends State<FeedAndStoriesTab> {
                     border: OutlineInputBorder(),
                   ),
                 ),
+                if (validationMessage != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    validationMessage!,
+                    style: const TextStyle(color: Colors.red),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 Wrap(
                   spacing: 8,
@@ -1499,7 +1646,12 @@ class _FeedAndStoriesTabState extends State<FeedAndStoriesTab> {
                     ),
                     onPressed: () async {
                       final caption = textController.text.trim();
-                      if (caption.isEmpty && pickedFile == null) return;
+                      if (caption.isEmpty && pickedFile == null) {
+                        setModalState(() {
+                          validationMessage = 'اكتب نصاً أو أرفق صورة/فيديو.';
+                        });
+                        return;
+                      }
                       Navigator.pop(ctx);
                       await _publishPost(
                         caption: caption,
@@ -1516,6 +1668,7 @@ class _FeedAndStoriesTabState extends State<FeedAndStoriesTab> {
         ),
       ),
     );
+    textController.dispose();
   }
 
   Future<void> _publishPost({
@@ -1523,6 +1676,7 @@ class _FeedAndStoriesTabState extends State<FeedAndStoriesTab> {
     required String mediaType,
     XFile? file,
   }) async {
+    if (_uploading) return;
     setState(() => _uploading = true);
     try {
       String mediaUrl = '';
@@ -1548,6 +1702,16 @@ class _FeedAndStoriesTabState extends State<FeedAndStoriesTab> {
 
       if (widget.soundEnabled) {
         await NotificationSoundHelper.playSendTick();
+      }
+    } catch (error, stackTrace) {
+      debugPrint('Publishing post failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(_firebaseFailureMessage(error, 'نشر المنشور')),
+          ),
+        );
       }
     } finally {
       if (mounted) setState(() => _uploading = false);
@@ -1707,6 +1871,16 @@ class _FeedAndStoriesTabState extends State<FeedAndStoriesTab> {
         'reactions': <String, String>{},
         'createdAt': FieldValue.serverTimestamp(),
       });
+    } catch (error, stackTrace) {
+      debugPrint('Publishing story failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(_firebaseFailureMessage(error, 'نشر القصة')),
+          ),
+        );
+      }
     } finally {
       if (mounted) setState(() => _uploading = false);
     }
@@ -2063,6 +2237,17 @@ class _FeedAndStoriesTabState extends State<FeedAndStoriesTab> {
                   .orderBy('createdAt', descending: true)
                   .snapshots(),
               builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return const Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Text(
+                        'تعذر تحميل المنشورات. تحقق من اتصالك وصلاحية قراءة مجموعة posts في Firebase.',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  );
+                }
                 if (!snapshot.hasData) {
                   return const Center(child: CircularProgressIndicator());
                 }
@@ -2461,7 +2646,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (source == null) return;
 
     final picked = await MediaUploadHelper.pickImage(source: source);
-    if (picked == null) return;
+    if (picked == null || !mounted) return;
 
     setState(() => _uploadingAvatar = true);
     try {
@@ -2982,6 +3167,7 @@ class ChatRoomView extends StatefulWidget {
 class _ChatRoomViewState extends State<ChatRoomView> {
   final _msgController = TextEditingController();
   bool _sendingMedia = false;
+  bool _sendingMessage = false;
   String? _lastSeenDocId;
   final Set<String> _savedMsgIds = {};
   Timer? _typingDebounce;
@@ -3024,7 +3210,10 @@ class _ChatRoomViewState extends State<ChatRoomView> {
       await FirebaseFirestore.instance.collection('users').doc(user.uid).set({
         'typingTo': targetUid,
       }, SetOptions(merge: true));
-    } catch (_) {}
+    } catch (error, stackTrace) {
+      debugPrint('Updating typing status failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
   }
 
   bool get _canSend {
@@ -3084,34 +3273,59 @@ class _ChatRoomViewState extends State<ChatRoomView> {
       final preview = mediaType == 'image'
           ? '📷 صورة'
           : (mediaType == 'video' ? '🎥 فيديو' : text);
-      await FirebaseFirestore.instance
-          .collection('users')
-          .doc(widget.recipientUid)
-          .collection('notifications')
-          .add({
-        'title': 'رسالة خاصة من $senderName',
-        'body': preview,
-        'senderId': user.uid,
-        'senderName': senderName,
-        'isRead': false,
-        'timestamp': FieldValue.serverTimestamp(),
-      });
+      try {
+        await FirebaseFirestore.instance
+            .collection('users')
+            .doc(widget.recipientUid)
+            .collection('notifications')
+            .add({
+          'title': 'رسالة خاصة من $senderName',
+          'body': preview,
+          'senderId': user.uid,
+          'senderName': senderName,
+          'isRead': false,
+          'timestamp': FieldValue.serverTimestamp(),
+        });
+      } catch (error, stackTrace) {
+        debugPrint('Creating message notification failed: $error');
+        debugPrintStack(stackTrace: stackTrace);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('تم إرسال الرسالة، لكن تعذر تنبيه المستلم.'),
+            ),
+          );
+        }
+      }
     }
   }
 
   Future<void> _sendMessage() async {
-    if (!_canSend) return;
+    if (!_canSend || _sendingMessage) return;
     final text = _msgController.text.trim();
     if (text.isEmpty) return;
 
-    _msgController.clear();
-    await _setTypingState('');
-
-    if (widget.soundEnabled) {
-      await NotificationSoundHelper.playSendTick();
+    setState(() => _sendingMessage = true);
+    try {
+      await _pushMessageDoc(text: text, mediaType: 'text');
+      _msgController.clear();
+      await _setTypingState('');
+      if (widget.soundEnabled) {
+        await NotificationSoundHelper.playSendTick();
+      }
+    } catch (error, stackTrace) {
+      debugPrint('Sending message failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(_firebaseFailureMessage(error, 'إرسال الرسالة')),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _sendingMessage = false);
     }
-
-    await _pushMessageDoc(text: text, mediaType: 'text');
   }
 
   Future<void> _sendMedia({
@@ -3140,6 +3354,16 @@ class _ChatRoomViewState extends State<ChatRoomView> {
       );
       if (widget.soundEnabled) {
         await NotificationSoundHelper.playSendTick();
+      }
+    } catch (error, stackTrace) {
+      debugPrint('Sending chat media failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(_firebaseFailureMessage(error, 'إرسال الوسائط')),
+          ),
+        );
       }
     } finally {
       if (mounted) setState(() => _sendingMedia = false);
@@ -3399,6 +3623,7 @@ class _ChatRoomViewState extends State<ChatRoomView> {
                 Expanded(
                   child: TextField(
                     controller: _msgController,
+                    readOnly: _sendingMessage,
                     decoration: InputDecoration(
                       hintText: 'اكتب رسالتك هنا...',
                       filled: true,
@@ -3419,7 +3644,7 @@ class _ChatRoomViewState extends State<ChatRoomView> {
                   backgroundColor: const Color(0xFF008080),
                   child: IconButton(
                     icon: const Icon(Icons.send, color: Colors.white),
-                    onPressed: _sendMessage,
+                    onPressed: _sendingMessage ? null : _sendMessage,
                   ),
                 ),
               ],
